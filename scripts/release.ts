@@ -1,13 +1,13 @@
-// Prepares a release: bumps llmflow and llmflow-sdk to <version> in lockstep, turns
-// release-notes/UNRELEASED.md into release-notes/v<version>.md, commits and tags v<version>.
-// It never pushes; pushing the tag starts .github/workflows/release.yml. See RELEASING.md.
+// Prepares a release: bumps llmflow to <version>, turns release-notes/UNRELEASED.md into
+// release-notes/v<version>.md, commits and tags v<version>. It never pushes; pushing the
+// tag starts .github/workflows/release.yml. See RELEASING.md.
 //
 //   bun run release <version> [--dry-run]
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const root = path.resolve(import.meta.dir, '..')
-const MANIFESTS = ['apps/server/package.json', 'packages/sdk/package.json']
+const MANIFESTS = ['apps/server/package.json']
 const UNRELEASED = 'release-notes/UNRELEASED.md'
 const UNRELEASED_TEMPLATE = `# LLMFlow — Unreleased
 

@@ -17,7 +17,6 @@ COPY packages/dev-runtime/package.json packages/dev-runtime/
 COPY packages/otlp/package.json packages/otlp/
 COPY packages/pricing/package.json packages/pricing/
 COPY packages/providers/package.json packages/providers/
-COPY packages/sdk/package.json packages/sdk/
 COPY packages/shared/package.json packages/shared/
 RUN --mount=type=cache,target=/root/.bun/install/cache bun ci --filter llmflow
 

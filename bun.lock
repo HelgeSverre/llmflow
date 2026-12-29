@@ -92,10 +92,6 @@
         "@llmflow/shared": "workspace:*",
       },
     },
-    "packages/sdk": {
-      "name": "llmflow-sdk",
-      "version": "0.5.1",
-    },
     "packages/shared": {
       "name": "@llmflow/shared",
       "version": "0.0.0",
@@ -397,8 +393,6 @@
     "lightningcss-win32-x64-msvc": ["lightningcss-win32-x64-msvc@1.33.0", "", { "os": "win32", "cpu": "x64" }, "sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA=="],
 
     "llmflow": ["llmflow@workspace:apps/server"],
-
-    "llmflow-sdk": ["llmflow-sdk@workspace:packages/sdk"],
 
     "locate-character": ["locate-character@3.0.0", "", {}, "sha512-SW13ws7BjaeJ6p7Q6CO2nchbYEc3X3J6WrmTTDto7yMPqVSZTUyY5Tjbid+Ab8gLnATtygYtiDIJGQRRn2ZOiA=="],
 

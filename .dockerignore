@@ -37,8 +37,6 @@ apps/server/test
 packages/db/src/fixtures
 e2e/**
 !e2e/playwright/package.json
-packages/sdk/**
-!packages/sdk/package.json
 test-results
 test-data
 playwright-report

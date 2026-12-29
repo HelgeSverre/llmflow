@@ -23,12 +23,10 @@ function sourceFiles(directory: string): string[] {
     })
 }
 
-// The config module is the one reader. llmflow-sdk runs in the user's app and documents its own
-// two variables; Vite reads its own; test harnesses build the environment of the server under test.
-// Spreading process.env into a child's environment is not a read.
+// The config module is the one reader. Vite reads its own; test harnesses build the environment
+// of the server under test. Spreading process.env into a child's environment is not a read.
 const ALLOWED = [
     'packages/shared/src/config.ts',
-    'packages/sdk/',
     'apps/dashboard/vite.config.ts',
     'apps/server/test/',
     'e2e/',

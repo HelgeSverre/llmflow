@@ -4,15 +4,14 @@ This folder contains working examples of LLMFlow integrations with popular LLM f
 
 ## Examples
 
-| Example                          | Description                                      | Features                                                                 |
-| -------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------ |
-| [langchain](./langchain)         | LangChain.js via LLMFlow proxy                   | Basic tracing                                                            |
-| [ai-sdk-proxy](./ai-sdk-proxy)   | Vercel AI SDK via LLMFlow proxy                  | Basic tracing                                                            |
-| [rag-pipeline](./rag-pipeline)   | RAG pipeline with LLMFlow SDK                    | **Hierarchical spans**, parent-child relationships, input/output capture |
-| [claude-code](./claude-code)     | Claude Code via OTLP and the passthrough proxy   | Logs/metrics and passthrough request capture                             |
-| [codex-cli](./codex-cli)         | OpenAI Codex CLI telemetry                       | OTLP logs (traces optional)                                              |
-| [gemini-cli](./gemini-cli)       | Google Gemini CLI telemetry                      | OTLP logs and metrics                                                    |
-| [observability](./observability) | Forwarding to Jaeger, Phoenix, Langfuse and Opik | OTLP export (`OTLP_EXPORT_*`)                                            |
+| Example                          | Description                                      | Features                                     |
+| -------------------------------- | ------------------------------------------------ | -------------------------------------------- |
+| [langchain](./langchain)         | LangChain.js via LLMFlow proxy                   | Basic tracing                                |
+| [ai-sdk-proxy](./ai-sdk-proxy)   | Vercel AI SDK via LLMFlow proxy                  | Basic tracing                                |
+| [claude-code](./claude-code)     | Claude Code via OTLP and the passthrough proxy   | Logs/metrics and passthrough request capture |
+| [codex-cli](./codex-cli)         | OpenAI Codex CLI telemetry                       | OTLP logs (traces optional)                  |
+| [gemini-cli](./gemini-cli)       | Google Gemini CLI telemetry                      | OTLP logs and metrics                        |
+| [observability](./observability) | Forwarding to Jaeger, Phoenix, Langfuse and Opik | OTLP export (`OTLP_EXPORT_*`)                |
 
 ## Quick Start
 
@@ -80,31 +79,7 @@ const openai = createOpenAI({
 })
 ```
 
-### Method 2: LLMFlow SDK (Manual Spans)
-
-For custom workflows, use the LLMFlow SDK directly:
-
-```javascript
-import { trace, span, currentTraceHeaders } from 'llmflow-sdk'
-
-await trace('my-pipeline', async () => {
-  const docs = await span('retrieval', 'vector-search', async () => {
-    return await vectorDB.search(query)
-  })
-
-  const response = await openai.chat.completions.create(
-    {
-      model: 'gpt-4o-mini',
-      messages: [{ role: 'user', content: query }],
-    },
-    {
-      headers: currentTraceHeaders(),
-    },
-  )
-})
-```
-
-### Method 3: OpenTelemetry (OTLP)
+### Method 2: OpenTelemetry (OTLP)
 
 Send traces via the OTLP/HTTP endpoint:
 

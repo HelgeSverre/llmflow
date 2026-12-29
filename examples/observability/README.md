@@ -25,8 +25,7 @@ a way to check that spans arrived.
    bun run start
    ```
 
-4. Send some traffic through LLMFlow, for example with `bun run demo` from the project root or
-   the [RAG pipeline example](../rag-pipeline/).
+4. Send some traffic through LLMFlow, for example with `bun run demo` from the project root.
 5. Open the backend's UI, and LLMFlow's dashboard at <http://127.0.0.1:1337>.
 
 ## Architecture

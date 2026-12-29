@@ -17,7 +17,7 @@ LLMFlow is a local LLM observability tool: an HTTP proxy for LLM APIs (port 8080
 - `bun run dev` — server (`--watch`) and Vite dashboard as two processes, on free ports if the preferred ones are busy; they find each other through `@llmflow/dev-runtime` (`LLMFLOW_URL` overrides). `dev:server` / `dev:dashboard` for one side, `dev:status` lists them.
 - `bun run test` runs `test:server` (`bun test --parallel` over `apps/server` and `packages`, `**/live/**` ignored; `--parallel` implies `--isolate`) and `test:dashboard` (Vitest) concurrently. Filter with `bun test --parallel <path-substring>`. `bun run test:live` hits real providers (skipped without keys). Server tests get an in-process server from `apps/server/test/helpers/test-server.ts` (`startTestServer()`: port 0, temp DB, no pricing fetch or export); subprocess tests use its `isolatedEnv()`. `bun run test:e2e` builds once in `globalSetup` and runs Playwright across isolated per-worker servers (`CAPTURE_EVIDENCE=1` opts into evidence PNGs).
 - `bun run check` = `typecheck` (every workspace in parallel via `--parallel --filter '*'` plus root `tsconfig.json`; all extend `tsconfig.base.json`) + `lint` (`.oxlintrc.json`) + `format:check` (`.oxfmtrc.json`). oxlint sees only `.svelte` `<script>` blocks; `svelte-check` covers templates.
-- `bun run build` → `apps/server/dist/` (minified server bundle with embedded bundled pricing and linked source map, dashboard in `public/`, licenses). `bun run test:package` packs `llmflow` and `llmflow-sdk` with `bun pm pack` and tests both tarballs in parallel in clean projects (contents, no `workspace:`/`catalog:` specifiers, no build-machine paths, size limits).
+- `bun run build` → `apps/server/dist/` (minified server bundle with embedded bundled pricing and linked source map, dashboard in `public/`, licenses). `bun run test:package` packs `llmflow` with `bun pm pack` and tests the tarball in a clean project (contents, no `workspace:`/`catalog:` specifiers, no build-machine paths, size limits).
 
 ## Layout
 
@@ -31,9 +31,8 @@ packages/otlp/        OTLP decoding and ingestion; OTLP export
 packages/pricing/     LiteLLM pricing with embedded offline bundled pricing
 packages/shared/      config (every env var), logger, redaction, bounded body reader, network helpers
 packages/dev-runtime/ development only: busy-port fallback, discovery between dev servers
-packages/sdk/         llmflow-sdk: TS source, tsc build to dist/ on prepack, published on its own
 e2e/playwright/       Playwright specs, worker fixtures, global setup, seed data, test server
-scripts/              root tooling: docker-dev, pack-helpers, test-package, test-sdk-package, gen-env-docs, refresh-pricing-fallback, release
+scripts/              root tooling: docker-dev, pack-helpers, test-package, gen-env-docs, refresh-pricing-fallback, release
 docker/ docs/ examples/ website/ release-notes/ .backlog/
 ```
 
@@ -44,10 +43,10 @@ docker/ docs/ examples/ website/ release-notes/ .backlog/
 - Naming: camelCase in code, UPPER_SNAKE constants, snake_case for DB columns and API JSON (no camelCase keys in responses). One name per concept, as defined in the glossary in CONTEXT.md (`service_name`, `avg_duration_ms` / `duration_ms`, `provider`, "passthrough"); see ARCHITECTURE.md for pre-glossary identifiers still in the API (such as `request_count` and `prompt_tokens`). A record without a service is `unknown_service` (`DEFAULT_SERVICE_NAME`). Client env vars are `LLMFLOW_URL` and `LLMFLOW_PROXY_URL`; millisecond settings end in `_MS`; the default host is `127.0.0.1`.
 - API routes are entries in the route tables under `apps/server/src/api/`. Handlers return an error `Response`; they never throw. Providers extend `BaseProvider` (`packages/providers/src/base.ts`), which serves translated and passthrough calls.
 - Schema changes are new steps appended to `packages/db/src/migrations.ts`; never edit or reorder an applied step. `packages/db/src/migrations.test.ts` upgrades a real v0.4.1 database and compares the result with a new one.
-- Environment variables: declare every variable in `SETTINGS` and read it through `config` (`packages/shared/src/config.ts`); never read `process.env` elsewhere (a test enforces it; the SDK, `vite.config.ts` and test harnesses are exempt). After changing `SETTINGS`, run `bun run env:docs` to regenerate `.env.example`, the README table and `llmflow --help`.
+- Environment variables: declare every variable in `SETTINGS` and read it through `config` (`packages/shared/src/config.ts`); never read `process.env` elsewhere (a test enforces it; `vite.config.ts` and test harnesses are exempt). After changing `SETTINGS`, run `bun run env:docs` to regenerate `.env.example`, the README table and `llmflow --help`.
 - User-visible changes go into `release-notes/UNRELEASED.md`.
 - npm packages list what they ship in the `files` whitelist; there is no `.npmignore`. `.dockerignore` keeps the image build context to what `bun ci --filter llmflow` + `bun run build` need.
-- Never commit generated output (`apps/server/dist/`, `apps/dashboard/dist/`, `packages/sdk/dist/`, `test-results/`, the `apps/server/README.md`, `apps/server/LICENSE` and `packages/sdk/LICENSE` copies made by prepack) or private files (`.env`, `*.db`, `.claude-config/`). Tests must not write into the repository (e2e screenshots go to `test-results/`).
+- Never commit generated output (`apps/server/dist/`, `apps/dashboard/dist/`, `test-results/`, the `apps/server/README.md` and `apps/server/LICENSE` copies made by prepack) or private files (`.env`, `*.db`, `.claude-config/`). Tests must not write into the repository (e2e screenshots go to `test-results/`).
 
 ## Before marking a task Done
 

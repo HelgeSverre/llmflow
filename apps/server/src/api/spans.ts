@@ -1,4 +1,4 @@
-// Spans: list, detail, the tree of the trace a span belongs to, replay, and creation (SDK).
+// Spans: list, detail, the tree of the trace a span belongs to, replay, and creation.
 import * as db from '@llmflow/db'
 import { parseTraceRow } from '@llmflow/db'
 import { calculateCost } from '@llmflow/pricing'

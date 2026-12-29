@@ -1,5 +1,5 @@
 name: Release
-# A pushed vX.Y.Z tag (made by `just release X.Y.Z`) publishes llmflow and llmflow-sdk to npm
+# A pushed vX.Y.Z tag (made by `just release X.Y.Z`) publishes llmflow to npm
 # through npm trusted publishing,
 # pushes helgesverre/llmflow:X.Y.Z and :latest for amd64 and arm64, and creates the GitHub
 # Release from release-notes/vX.Y.Z.md. Run it by hand (workflow_dispatch) for a dry run that
@@ -43,10 +43,8 @@ jobs:
             dry_run="$INPUT_DRY_RUN"
           fi
           echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::'$version' is not X.Y.Z"; exit 1; }
-          for manifest in apps/server/package.json packages/sdk/package.json; do
-            actual="$(jq -r .version "$manifest")"
-            [ "$actual" = "$version" ] || { echo "::error::$manifest is $actual, expected $version"; exit 1; }
-          done
+          actual="$(jq -r .version apps/server/package.json)"
+          [ "$actual" = "$version" ] || { echo "::error::apps/server/package.json is $actual, expected $version"; exit 1; }
           if [ ! -s "release-notes/v$version.md" ]; then
             # A rehearsal on main runs before `just release` has written the notes file.
             [ "$dry_run" = true ] || { echo "::error::release-notes/v$version.md is missing"; exit 1; }
@@ -79,13 +77,12 @@ jobs:
       - run: bun ci
       # bun pm pack runs prepack and rewrites workspace:/catalog: specifiers; bun publish cannot
       # use trusted publishing, so npm publishes the packed tarball.
-      - name: Pack llmflow and llmflow-sdk
+      - name: Pack llmflow
         run: |
           mkdir -p "$RUNNER_TEMP/packages"
           (cd apps/server && bun pm pack --destination "$RUNNER_TEMP/packages")
-          (cd packages/sdk && bun pm pack --destination "$RUNNER_TEMP/packages")
           ls -l "$RUNNER_TEMP/packages"
-      # Authenticates through the trusted publisher configured for each package on npmjs.com;
+      # Authenticates through the trusted publisher configured on npmjs.com;
       # npm adds provenance automatically. See RELEASING.md.
       - name: Publish
         env:

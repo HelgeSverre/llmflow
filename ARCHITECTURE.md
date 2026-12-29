@@ -24,7 +24,7 @@ flowchart LR
     app[LLM client] -->|OpenAI or provider format| proxy[Proxy listener]
     proxy -->|translated or unchanged| upstream[Provider API]
     otel[OTLP exporter] -->|/v1/traces, /v1/logs, /v1/metrics| dash[Dashboard listener]
-    sdk[llmflow-sdk] -->|POST /api/spans| dash
+    api[HTTP client] -->|POST /api/spans| dash
     proxy --> db[(SQLite)]
     dash --> db
     db -->|subscriptions| live[WebSocket /ws]
@@ -67,12 +67,11 @@ records to rows. Spans are typed from GenAI attributes (`gen_ai.operation.name`,
 the README, and cost is calculated when a model and token counts are present. Rejected records are
 reported in the OTLP `partialSuccess` response.
 
-### SDK spans
+### Direct span API
 
-`llmflow-sdk` (`packages/sdk`) posts finished spans to `POST /api/spans` (capped at 4 MiB; cost is
-calculated when a model and token counts are present and `estimated_cost` is omitted). Its
-`currentTraceHeaders()` and `wrapOpenAI()` put `x-trace-id` and `x-parent-id` on LLM calls, and
-the proxy stores those calls as children of the SDK span.
+`POST /api/spans` stores spans directly (capped at 4 MiB; cost is calculated when a model and token
+counts are present and `estimated_cost` is omitted). Passing `x-trace-id` and `x-parent-id` headers
+on proxied LLM calls stores those calls as children of an existing span.
 
 ### Replay
 
@@ -94,7 +93,7 @@ exception becomes a 500 with the message.
 | GET    | `/api/models`           | `overview.ts` | Per-model aggregates for `date_from`–`date_to`                                                                                               |
 | GET    | `/api/analytics`        | `overview.ts` | `daily`, `by_service`, `by_model` for the last `days`                                                                                        |
 | GET    | `/api/spans`            | `spans.ts`    | Span list (filters: `model`, `status`, `q`, `provider`, `service_name`, `trace_id`, `session_id`, `conversation_id`, `date_from`, `date_to`) |
-| POST   | `/api/spans`            | `spans.ts`    | Store a span (used by the SDK)                                                                                                               |
+| POST   | `/api/spans`            | `spans.ts`    | Store a span                                                                                                                                 |
 | GET    | `/api/spans/:id`        | `spans.ts`    | One span with its request and response                                                                                                       |
 | GET    | `/api/spans/:id/tree`   | `spans.ts`    | Every span of the trace containing `:id`, as a tree, with totals and a `partial` flag                                                        |
 | POST   | `/api/spans/:id/replay` | `spans.ts`    | Replay a captured request                                                                                                                    |
@@ -238,7 +237,6 @@ flowchart TD
     devruntime --> shared
     dashboard -. dev server .-> devruntime
     dashboard -.-> shared
-    sdk[llmflow-sdk<br/>packages/sdk]
 ```
 
 | Package                 | Responsibility                                                                               |
@@ -251,7 +249,6 @@ flowchart TD
 | `@llmflow/pricing`      | LiteLLM pricing with bundled pricing for offline use; cost calculation                       |
 | `@llmflow/shared`       | Config (every environment variable), logger, redaction, bounded body reader, network helpers |
 | `@llmflow/dev-runtime`  | Development only: busy-port fallback and discovery between dev servers                       |
-| `llmflow-sdk`           | Tracing SDK for applications; published separately, depends on nothing                       |
 
 Workspaces depend on each other with `workspace:*` and import by package name. The dashboard talks
 to the server only over HTTP and WebSocket.
@@ -271,8 +268,7 @@ with its workspace dependencies into a minified `apps/server/dist/server.js` (wi
 map), copying the dashboard to `dist/public/`. Bundled pricing is embedded in the bundle. The npm
 package contains `bin/`, `dist/`, `README.md` and `LICENSE`; `bin/llmflow.js` runs on Node and
 starts `dist/server.js` (or `src/server.ts` in a checkout) with Bun. `bun run test:package` packs
-and checks both the `llmflow` and `llmflow-sdk` tarballs. The Docker image builds the same layout
-from source on Alpine (`oven/bun:<version>-alpine`) with no runtime `RUN` layer.
+and checks the `llmflow` tarball. The Docker image builds the same layout from source on Alpine (`oven/bun:<version>-alpine`) with no runtime `RUN` layer.
 
 ## Vocabulary
 

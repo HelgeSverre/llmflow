@@ -76,7 +76,7 @@ test-e2e-headed:
 test-e2e-ui:
     bun run test:e2e:ui
 
-# Pack llmflow and llmflow-sdk and test the tarballs in a clean project
+# Pack llmflow and test the tarball in a clean project
 [group('test')]
 test-package:
     bun run test:package
@@ -156,7 +156,7 @@ status:
 [group('ops')]
 clean:
     find . \( -path ./.git -o -path ./.claude \) -prune -o -type d -name node_modules -prune -exec rm -rf {} +
-    rm -rf dist apps/server/dist apps/dashboard/dist packages/sdk/dist
+    rm -rf dist apps/server/dist apps/dashboard/dist
     rm -f "${DB_PATH:-${DATA_DIR:-$HOME/.llmflow}/data.db}" "${DB_PATH:-${DATA_DIR:-$HOME/.llmflow}/data.db}-wal" "${DB_PATH:-${DATA_DIR:-$HOME/.llmflow}/data.db}-shm"
     @echo "cleaned node_modules, dist and database"
 

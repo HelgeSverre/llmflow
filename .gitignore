@@ -30,7 +30,6 @@ packages/*/dist/
 # Copied from the repository root by the prepack scripts
 apps/server/README.md
 apps/server/LICENSE
-packages/sdk/LICENSE
 
 # Examples are standalone projects; their lockfiles are not part of the workspace
 examples/*/bun.lock

@@ -113,9 +113,6 @@ Optional request headers:
 | `X-LLMFlow-Tags`             | Comma-separated tags on the recorded span                 |
 | `X-Trace-Id` / `X-Parent-Id` | Attach the call to an existing trace and parent span      |
 
-The [`llmflow-sdk`](packages/sdk/README.md) package creates spans for your own pipeline steps and
-sets the trace headers on LLM calls for you.
-
 ---
 
 ## OpenTelemetry
@@ -142,9 +139,9 @@ LLMFlow reads the current
 (`gen_ai.provider.name`, `gen_ai.usage.input_tokens`, structured `gen_ai.input.messages`, …) and the
 deprecated v1.36.0 names (`gen_ai.system`, `gen_ai.usage.prompt_tokens`).
 
-Records whose source names no service (no `service.name` resource attribute, no
-`X-LLMFlow-Service` header, no SDK `serviceName`) are stored under `unknown_service`,
-OpenTelemetry's default, on every ingest path.
+Records whose source names no service (no `service.name` resource attribute and no
+`X-LLMFlow-Service` header) are stored under `unknown_service`, OpenTelemetry's default, on every
+ingest path.
 
 The [examples](examples/README.md) show Claude Code, Codex CLI and Gemini CLI sending telemetry.
 
@@ -393,7 +390,7 @@ Open the Vite URL (5173 by default); it proxies `/api` and `/ws` to the server.
 | `bun run test`                         | Server, package and dashboard tests                                                   |
 | `bun run test:e2e`                     | Playwright end-to-end tests against built, seeded servers                             |
 | `bun run test:live`                    | Tests against real provider APIs (billable; skipped without keys)                     |
-| `bun run test:package`                 | Pack `llmflow` and `llmflow-sdk` and test the tarballs in a clean project             |
+| `bun run test:package`                 | Pack `llmflow` and test the tarball in a clean project                                |
 | `bun run env:docs`                     | Regenerate the configuration docs from `packages/shared/src/config.ts`                |
 | `bun run pricing:refresh`              | Regenerate the bundled pricing from LiteLLM                                           |
 
