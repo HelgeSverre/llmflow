@@ -1,5 +1,12 @@
+// @vitest-environment jsdom
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
-import { initWebSocket, disconnectWebSocket, onMessage, connectionStatus } from './websocket.svelte'
+import {
+  initWebSocket,
+  disconnectWebSocket,
+  onMessage,
+  onReconnect,
+  connectionStatus,
+} from './websocket.svelte'
 class Socket {
   static OPEN = 1
   static CONNECTING = 0
@@ -66,5 +73,33 @@ test('one failing message subscriber does not prevent later subscribers', () => 
   expect(handler).toHaveBeenCalledOnce()
   bad()
   good()
+  log.mockRestore()
+})
+
+test('onReconnect fires only when reconnecting after a disconnect', () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const bad = onReconnect(() => {
+    throw new Error('reconnect boom')
+  })
+  const handler = vi.fn()
+  const stop = onReconnect(handler)
+
+  initWebSocket()
+  Socket.instances[0].open()
+  expect(handler).not.toHaveBeenCalled()
+
+  Socket.instances[0].close()
+  vi.advanceTimersByTime(1000)
+  Socket.instances[1].open()
+  expect(handler).toHaveBeenCalledOnce()
+
+  // Explicit disconnect resets reconnect state so a fresh init does not fire reconnect
+  disconnectWebSocket()
+  initWebSocket()
+  Socket.instances[2].open()
+  expect(handler).toHaveBeenCalledOnce()
+
+  bad()
+  stop()
   log.mockRestore()
 })

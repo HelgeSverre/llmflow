@@ -185,7 +185,7 @@ export const SETTINGS: Setting[] = [
         example: 'gpt-4-deployment',
         description:
             'Azure deployment for a model; <MODEL> is the model name uppercased with . and - as _',
-        notes: ['e.g. AZURE_DEPLOYMENT_GPT_35_TURBO=gpt-35-turbo-deployment'],
+        notes: ['e.g. AZURE_DEPLOYMENT_GPT_3_5_TURBO=gpt-35-turbo-deployment'],
     },
     {
         name: 'HELICONE_HOST',
@@ -209,7 +209,7 @@ export const SETTINGS: Setting[] = [
         name: 'OTLP_EXPORT_ENABLED',
         group: 'OTLP export',
         default: 'false',
-        description: 'Enable export (true); setting any endpoint enables it too',
+        description: 'Enable (true) or disable (false) export; when unset, any endpoint enables it',
     },
     {
         name: 'OTLP_EXPORT_TRACES_ENDPOINT',
@@ -319,8 +319,9 @@ function port(name: string, fallback: number): number {
     return value
 }
 
-function int(name: string, fallback: number): number {
-    return parseInt(readSetting(name) ?? '', 10) || fallback
+function positiveInt(name: string, fallback: number): number {
+    const value = Number(readSetting(name))
+    return Number.isInteger(value) && value > 0 ? value : fallback
 }
 
 const flag = (name: string) => readSetting(name) === '1'
@@ -350,9 +351,8 @@ export const config = {
             .map((origin) => origin.trim())
             .filter(Boolean)
     },
-    /** NaN when the value is not a number; the proxy reports that per request. */
     get proxyTimeoutMs() {
-        return Number(readSetting('PROXY_TIMEOUT_MS') ?? 300000)
+        return positiveInt('PROXY_TIMEOUT_MS', 300000)
     },
     get verbose() {
         return flag('VERBOSE') || process.argv.includes('--verbose')
@@ -365,13 +365,13 @@ export const config = {
         return expandHome(readSetting('DB_PATH')) || path.join(this.dataDir, 'data.db')
     },
     get maxSpans() {
-        return Math.max(1, int('MAX_SPANS', int('MAX_TRACES', 10000)))
+        return positiveInt('MAX_SPANS', positiveInt('MAX_TRACES', 10000))
     },
     get maxLogs() {
-        return int('MAX_LOGS', 100000)
+        return positiveInt('MAX_LOGS', 100000)
     },
     get maxMetrics() {
-        return int('MAX_METRICS', 1000000)
+        return positiveInt('MAX_METRICS', 1000000)
     },
     get pricingUrl() {
         return (
@@ -383,7 +383,7 @@ export const config = {
         return readSetting('OLLAMA_HOST') || '127.0.0.1'
     },
     get ollamaPort() {
-        return int('OLLAMA_PORT', 11434)
+        return port('OLLAMA_PORT', 11434)
     },
     get azureResource() {
         return readSetting('AZURE_OPENAI_RESOURCE')
@@ -402,7 +402,7 @@ export const config = {
         return readSetting('HELICONE_HOST') || 'oai.helicone.ai'
     },
     get heliconePort() {
-        return readSetting('HELICONE_PORT') || '443'
+        return port('HELICONE_PORT', 443)
     },
     get heliconeApiKey() {
         return readSetting('HELICONE_API_KEY')
@@ -415,15 +415,17 @@ export const config = {
             logs: readSetting('OTLP_EXPORT_LOGS_ENDPOINT'),
             metrics: readSetting('OTLP_EXPORT_METRICS_ENDPOINT'),
         }
+        const explicitEnabled = readSetting('OTLP_EXPORT_ENABLED')
         return {
             endpoints,
             enabled:
-                readSetting('OTLP_EXPORT_ENABLED') === 'true' ||
-                Object.values(endpoints).some(Boolean),
+                explicitEnabled === 'false'
+                    ? false
+                    : explicitEnabled === 'true' || Object.values(endpoints).some(Boolean),
             protocol: readSetting('OTLP_EXPORT_PROTOCOL'),
             headers: readSetting('OTLP_EXPORT_HEADERS') || '',
-            batchSize: int('OTLP_EXPORT_BATCH_SIZE', 100),
-            flushIntervalMs: int('OTLP_EXPORT_FLUSH_INTERVAL_MS', 5000),
+            batchSize: positiveInt('OTLP_EXPORT_BATCH_SIZE', 100),
+            flushIntervalMs: positiveInt('OTLP_EXPORT_FLUSH_INTERVAL_MS', 5000),
             legacyAttributes: flag('LLMFLOW_OTLP_LEGACY_ATTRS'),
         }
     },

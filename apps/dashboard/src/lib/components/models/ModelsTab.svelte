@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import RequestView from '$lib/components/shared/RequestView.svelte'
   import { modelsState } from '$lib/stores/models.svelte'
   import { setTab } from '$lib/stores/tabs.svelte'
@@ -8,9 +9,16 @@
   import { tabState } from '$lib/stores/tabs.svelte'
   import EmptyState from '$lib/components/shared/EmptyState.svelte'
 
+  function handleDaysChange(e: Event) {
+    modelFilters.days = Number((e.currentTarget as HTMLSelectElement).value)
+    void loadModels()
+  }
+
   $effect(() => {
     if (tabState.current === 'models') {
-      loadModels()
+      untrack(() => {
+        void loadModels()
+      })
     }
   })
   const sortedModels = $derived(
@@ -36,20 +44,25 @@
 </script>
 
 <div class="filter-bar">
-  <select aria-label="Model time range" bind:value={modelFilters.days}
-    ><option value={0}>All Time</option><option value={7}>Last 7 days</option><option value={30}
-      >Last 30 days</option
-    ><option value={90}>Last 90 days</option></select
-  ><select aria-label="Sort models" bind:value={modelFilters.sort}
-    ><option value="requests">Most requests</option><option value="cost">Highest cost</option
-    ></select
+  <select
+    aria-label="Model time range"
+    value={String(modelFilters.days)}
+    onchange={handleDaysChange}
   >
+    <option value="0">All Time</option>
+    <option value="7">Last 7 days</option>
+    <option value="30">Last 30 days</option>
+    <option value="90">Last 90 days</option>
+  </select><select aria-label="Sort models" bind:value={modelFilters.sort}>
+    <option value="requests">Most requests</option>
+    <option value="cost">Highest cost</option>
+  </select>
 </div>
 <div class="view-status">
-  <span
-    >{modelFilters.days ? `Last ${modelFilters.days} days` : 'All time'} · {modelStats.length} models
-    · Refresh to update</span
-  ><button class="btn-secondary" onclick={loadModels}>Refresh</button>
+  <span>
+    {modelScope.days ? `Last ${modelScope.days} days` : 'All time'} · {modelStats.length} models ·
+    Refresh to update
+  </span><button class="btn-secondary" onclick={loadModels}>Refresh</button>
 </div>
 <RequestView state={modelsState} retry={loadModels}>
   <div class="model-grid" data-testid="model-stats">
@@ -104,10 +117,18 @@
 
 <style>
   .model-grid {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    align-content: start;
     gap: 12px;
     padding: 8px;
+  }
+
+  .model-grid :global(.empty-state) {
+    grid-column: 1 / -1;
   }
 
   .model-card {
@@ -115,6 +136,7 @@
     border: 1px solid var(--border-primary);
     border-radius: 4px;
     padding: 16px;
+    min-width: 0;
   }
 
   .model-card-header {
@@ -154,6 +176,7 @@
   }
 
   .model-card-tokens {
+    margin-top: 12px;
     padding-top: 12px;
     border-top: 1px solid var(--border-light);
   }

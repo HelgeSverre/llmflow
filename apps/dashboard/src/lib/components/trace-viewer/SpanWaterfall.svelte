@@ -31,8 +31,12 @@
       const selected = viewport.selectedId
       viewport.setSpans(nextSpans, reset)
       previousTraceId = nextTraceId
-      if (selected !== viewport.selectedId) onSelect?.(viewport.selectedId)
-      if (reset && scrollEl) scrollEl.scrollTop = scrollTop = 0
+      if (reset) {
+        if (selectedId != null) viewport.select(selectedId)
+        if (scrollEl) scrollEl.scrollTop = scrollTop = 0
+      } else if (selected !== viewport.selectedId) {
+        onSelect?.(viewport.selectedId)
+      }
     })
   })
 
@@ -44,6 +48,7 @@
     if (!scrollEl || !axisBar) return
     const ro = new ResizeObserver(() => {
       containerHeight = scrollEl.clientHeight
+      scrollTop = scrollEl.scrollTop
       viewport.setViewportWidth(axisBar.getBoundingClientRect().width)
     })
     ro.observe(scrollEl)
@@ -51,7 +56,8 @@
     return () => ro.disconnect()
   })
 
-  const total = $derived(viewport.rows.length)
+  const allRows = $derived(viewport.rows)
+  const total = $derived(allRows.length)
   $effect(() => {
     const maxScroll = Math.max(0, total * ROW_HEIGHT_PX + 24 - containerHeight)
     if (scrollEl && scrollTop > maxScroll) scrollEl.scrollTop = scrollTop = maxScroll
@@ -65,7 +71,7 @@
   const visibleEnd = $derived(
     Math.min(total, Math.ceil((scrollTop + containerHeight) / ROW_HEIGHT_PX) + OVERSCAN),
   )
-  const visibleRows = $derived(viewport.rows.slice(visibleStart, visibleEnd))
+  const visibleRows = $derived(allRows.slice(visibleStart, visibleEnd))
   const padTop = $derived(visibleStart * ROW_HEIGHT_PX)
   const padBottom = $derived((total - visibleEnd) * ROW_HEIGHT_PX)
 

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, captureEvidence } from './fixtures'
 
 test('Analytics renders nonzero daily data and service costs without page errors', async ({
     page,
@@ -239,10 +239,7 @@ test('Timeline correlates real trace IDs, filters custom services, and renders m
     await detail.getByRole('button', { name: 'output', exact: true }).click()
     await expect(detail.locator('.messages')).toContainText('Tool call: weather')
     await expect(detail.locator('.messages')).toContainText('"temperature": 12')
-    await page.screenshot({
-        path: test.info().outputPath('fixed-timeline-conversation.png'),
-        fullPage: true,
-    })
+    await captureEvidence(page, 'fixed-timeline-conversation.png', { fullPage: true })
     await page.locator('.timeline-item').filter({ hasText: 'Correlated timeline log' }).click()
     await expect(detail.getByTestId('log-body')).toHaveText('Correlated timeline log')
     await detail.getByRole('button', { name: 'Open trace', exact: true }).click()
@@ -259,15 +256,23 @@ test('Timeline correlates real trace IDs, filters custom services, and renders m
 
 test('Sessions can open an older session beyond the first fifty', async ({ page, request }) => {
     const prefix = `paging-${crypto.randomUUID()}`
-    for (let i = 0; i < 52; i++) {
-        await request.post('/api/spans', {
-            data: {
-                id: `${prefix}-span-${i}`,
-                start_time: Date.now() - 365 * 86400000 + i,
-                session_id: `${prefix}-session-${i}`,
-                span_name: `${prefix}-name-${i}`,
-            },
-        })
+    const baseTime = Date.now() - 365 * 86400000
+    for (let start = 0; start < 52; start += 16) {
+        await Promise.all(
+            Array.from({ length: Math.min(16, 52 - start) }, (_, offset) => {
+                const i = start + offset
+                return request
+                    .post('/api/spans', {
+                        data: {
+                            id: `${prefix}-span-${i}`,
+                            start_time: baseTime + i,
+                            session_id: `${prefix}-session-${i}`,
+                            span_name: `${prefix}-name-${i}`,
+                        },
+                    })
+                    .then((res) => expect(res.ok()).toBe(true))
+            }),
+        )
     }
     const first = await (await request.get('/api/sessions?limit=50')).json()
     const next = await (await request.get('/api/sessions?limit=50&offset=50')).json()
@@ -284,10 +289,7 @@ test('Sessions can open an older session beyond the first fifty', async ({ page,
     expect(ids.some((id) => first.sessions.some((row: SessionRow) => row.session_id === id))).toBe(
         false,
     )
-    await page.screenshot({
-        path: test.info().outputPath('fixed-session-pagination.png'),
-        fullPage: true,
-    })
+    await captureEvidence(page, 'fixed-session-pagination.png', { fullPage: true })
     await page.locator('.sessions-table tr').filter({ hasText: target }).getByRole('button').click()
     await expect(page.locator('.session-detail')).toContainText(target)
 })
@@ -320,8 +322,5 @@ test('Replay opens a separate streaming trace from the local provider fixture', 
         .click()
     await expect(page.getByTestId('traces-detail-panel')).toContainText('Local replay result')
     expect(await (await request.get('/api/spans/replay-browser-fixture')).json()).toEqual(before)
-    await page.screenshot({
-        path: test.info().outputPath('fixed-replay-result.png'),
-        fullPage: true,
-    })
+    await captureEvidence(page, 'fixed-replay-result.png', { fullPage: true })
 })

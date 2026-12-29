@@ -1,36 +1,53 @@
 <script lang="ts">
-  import { sessionsState, loadSession, loadSessions } from '$lib/stores/sessions.svelte'
-
+  import {
+    sessionsState,
+    sessionsListState,
+    loadSession,
+    loadSessions,
+  } from '$lib/stores/sessions.svelte'
   import { formatTime, formatTimestamp, formatNumber, formatCost } from '$lib/utils/format'
+
+  const pageStart = $derived(
+    sessionsState.total === 0 || sessionsState.list.length === 0
+      ? 0
+      : Math.min(sessionsState.offset + 1, sessionsState.total),
+  )
+  const pageEnd = $derived(
+    sessionsState.total === 0
+      ? 0
+      : Math.min(sessionsState.offset + sessionsState.list.length, sessionsState.total),
+  )
 </script>
 
-{#if sessionsState.error}<p role="alert">
-    {sessionsState.error}
+{#if sessionsListState.error}
+  <p role="alert">
+    {sessionsListState.error}
     <button class="btn-secondary" onclick={() => loadSessions()}>Retry</button>
-  </p>{/if}
-{#if sessionsState.loading}<p role="status">Loading sessions…</p>{/if}
-{#if sessionsState.loaded && sessionsState.total > 0}
+  </p>
+{/if}
+{#if sessionsListState.loading}<p role="status">Loading sessions…</p>{/if}
+{#if sessionsListState.loaded && sessionsState.total > 0}
   <nav aria-label="Session pages">
     <button
       class="btn-secondary"
-      disabled={sessionsState.loading || sessionsState.offset === 0}
+      disabled={sessionsListState.loading || sessionsState.offset === 0}
       onclick={() =>
-        loadSessions(sessionsState.limit, Math.max(0, sessionsState.offset - sessionsState.limit))}
-      >Previous</button
+        loadSessions(sessionsState.limit, Math.max(0, sessionsState.offset - sessionsState.limit))
+      }
     >
-    <span
-      >{sessionsState.total === 0 ? 0 : sessionsState.offset + 1}–{Math.min(
-        sessionsState.offset + sessionsState.list.length,
-        sessionsState.total,
-      )} of {sessionsState.total}</span
-    >
+      Previous
+    </button>
+    <span>{pageStart}–{pageEnd} of {sessionsState.total}</span>
     <button
       class="btn-secondary"
-      disabled={sessionsState.loading ||
-        sessionsState.offset + sessionsState.limit >= sessionsState.total}
+      disabled={
+        sessionsListState.loading ||
+        sessionsState.offset + sessionsState.limit >= sessionsState.total
+      }
       onclick={() => loadSessions(sessionsState.limit, sessionsState.offset + sessionsState.limit)}
-      >Next</button
     >
+      Next
+    </button>
   </nav>
 
   <table class="sessions-table">
@@ -47,14 +64,16 @@
     <tbody>
       {#each sessionsState.list as s (s.session_id)}
         <tr>
-          <td class="mono"
-            ><button
+          <td class="mono">
+            <button
               class="session-open"
               onclick={() => {
                 loadSession(s.session_id)
-              }}>{s.session_id}</button
-            ></td
-          >
+              }}
+            >
+              {s.session_id}
+            </button>
+          </td>
           <td>{s.agent_name ?? s.service_name ?? '—'}</td>
           <td>{s.trace_count}</td>
           <td>{formatNumber(s.total_tokens)}</td>
@@ -64,7 +83,7 @@
       {/each}
     </tbody>
   </table>
-{:else if sessionsState.loaded && !sessionsState.loading && !sessionsState.error}
+{:else if sessionsListState.loaded && !sessionsListState.loading && !sessionsListState.error}
   <p class="empty-state">
     {sessionsState.q
       ? 'No sessions match these filters. Clear filters to see all sessions.'

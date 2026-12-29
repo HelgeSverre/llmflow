@@ -13,7 +13,7 @@
 2. Configure LLMFlow (add to `.env` in project root):
 
    ```bash
-   OTLP_EXPORT_ENDPOINT=http://localhost:6006/v1/traces
+   OTLP_EXPORT_TRACES_ENDPOINT=http://localhost:6006/v1/traces
    OTLP_EXPORT_PROTOCOL=http/protobuf
    ```
 
@@ -31,13 +31,13 @@
 
 ## Arize Cloud
 
-For the hosted version at https://app.phoenix.arize.com:
+For hosted Arize / Phoenix Cloud (not checked against LLMFlow; see the Arize / Phoenix OpenTelemetry docs for your deployment's exact endpoint and auth headers — Arize Cloud uses `space_id` and `api_key`):
 
 ```bash
 # .env
-OTLP_EXPORT_ENDPOINT=https://app.phoenix.arize.com/v1/traces
+OTLP_EXPORT_TRACES_ENDPOINT=https://app.phoenix.arize.com/v1/traces
 OTLP_EXPORT_PROTOCOL=http/protobuf
-OTLP_EXPORT_HEADERS=api_key=your-api-key
+OTLP_EXPORT_HEADERS=space_id=<space-id>,api_key=<api-key>
 ```
 
 ## Features
@@ -52,13 +52,18 @@ Phoenix provides:
 
 ## Trace Attributes
 
-LLMFlow exports OpenInference-compatible attributes:
+LLMFlow exports these OpenTelemetry GenAI attributes by default (spans appear under their `service_name`, defaulting to `unknown_service`, rather than `"llmflow"`):
 
-- `gen_ai.system` - Provider
+- `gen_ai.operation.name` - Operation name (`chat`, `embeddings`, `execute_tool`, `invoke_agent`, etc.)
+- `gen_ai.provider.name` - Provider (`openai`, `anthropic`, etc.)
 - `gen_ai.request.model` - Model name
-- `gen_ai.usage.*` - Token counts
-- `llmflow.cost` - Estimated cost
-- `llmflow.span_type` - Operation type
+- `gen_ai.usage.input_tokens` - Input tokens
+- `gen_ai.usage.output_tokens` - Output tokens
+- `gen_ai.usage.total_tokens` - Total tokens
+- `llmflow.cost` - Estimated cost in USD
+- `llmflow.span_type` - Operation type (`llm`, `chain`, `tool`, etc.)
+
+Set `LLMFLOW_OTLP_LEGACY_ATTRS=1` to also export the deprecated v1.36.0 names (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`).
 
 ## Cleanup
 

@@ -5,5 +5,9 @@ export function toggleTheme() {
   const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'
   if (next === 'dark') root.setAttribute('data-theme', 'dark')
   else root.removeAttribute('data-theme')
-  localStorage.setItem('llmflow-theme', next)
+  try {
+    localStorage.setItem('llmflow-theme', next)
+  } catch {
+    // Ignore storage restrictions in private or sandboxed contexts.
+  }
 }

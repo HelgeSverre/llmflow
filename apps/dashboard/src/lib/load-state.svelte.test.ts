@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 import { flushSync } from 'svelte'
 vi.mock('$lib/api/client', () => ({ api: { get: vi.fn() } }))
 import { api } from '$lib/api/client'
-import { createLoadState } from './load-state.svelte'
+import { createLoader, createLoadState } from './load-state.svelte'
 import { loadModels, modelStats, modelsState } from './stores/models.svelte'
 
 function pending() {
@@ -91,4 +92,35 @@ it('stays loading until the latest request settles and ignores stale outcomes', 
   await second
   expect(modelsState).toEqual({ loading: false, loaded: true, error: '' })
   expect(modelStats.map((m) => m.model)).toEqual(['new'])
+})
+
+it('createLoader aborts superseded requests and cancels cleanly', async () => {
+  const state = createLoadState()
+  const loader = createLoader(state, 'boom')
+  const signals: AbortSignal[] = []
+  let resolveFirst!: (v: string) => void
+  const first = loader.run(
+    (signal) => {
+      signals.push(signal)
+      return new Promise<string>((r) => (resolveFirst = r))
+    },
+    () => {},
+  )
+  let resolveSecond!: (v: string) => void
+  const second = loader.run(
+    (signal) => {
+      signals.push(signal)
+      return new Promise<string>((r) => (resolveSecond = r))
+    },
+    () => {},
+  )
+  expect(signals[0].aborted).toBe(true)
+  expect(signals[1].aborted).toBe(false)
+  loader.cancel()
+  expect(signals[1].aborted).toBe(true)
+  expect(state.loading).toBe(false)
+  resolveFirst('a')
+  resolveSecond('b')
+  await Promise.all([first, second])
+  expect(state.loaded).toBe(false)
 })

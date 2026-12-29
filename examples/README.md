@@ -62,7 +62,7 @@ Or with LangChain:
 import { ChatOpenAI } from '@langchain/openai'
 
 const model = new ChatOpenAI({
-  modelName: 'gpt-4o-mini',
+  model: 'gpt-4o-mini',
   configuration: {
     baseURL: 'http://127.0.0.1:8080/v1',
   },

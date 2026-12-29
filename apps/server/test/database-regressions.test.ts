@@ -87,7 +87,7 @@ test('historical credential scrub and observed timestamp repair execute once', (
         { timestamp: 99 },
         { timestamp: 12345 },
     ])
-    expect(historical.query('SELECT COUNT(*) AS n FROM schema_migrations').get()).toEqual({ n: 7 })
+    expect(historical.query('SELECT COUNT(*) AS n FROM schema_migrations').get()).toEqual({ n: 8 })
     expect(
         historical
             .query("SELECT name FROM sqlite_master WHERE type='table' AND name='stats_cache'")

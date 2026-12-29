@@ -7,6 +7,7 @@ import {
     BaseProvider,
     CohereProvider,
     GeminiProvider,
+    passthroughProviders,
     registry,
 } from '@llmflow/providers'
 const directory = mkdtempSync(path.join(tmpdir(), 'llmflow-proxy-'))
@@ -17,11 +18,10 @@ Object.assign(process.env, {
     PROXY_TIMEOUT_MS: '30000',
 })
 const db = await import('@llmflow/db')
-const { forwardProxyRequest } = await import('../src/proxy')
-let mode = 'anthropic',
-    upstreamUrl = '',
-    upstreamAuth = '',
-    disconnected = false
+const { createProxyServer } = await import('../src/proxy-server')
+let upstreamUrl = '',
+    upstreamAuth = ''
+const disconnected = new Set<string>()
 const anthropic = [
     {
         type: 'message_start',
@@ -58,10 +58,13 @@ const upstream = Bun.serve({
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
+        const reqUrl = new URL(req.url)
+        const mode = reqUrl.searchParams.get('_mode') || 'anthropic'
+        const reqId = reqUrl.searchParams.get('_id') || ''
         upstreamUrl = req.url
         upstreamAuth = req.headers.get('x-api-key') || req.headers.get('authorization') || ''
         req.signal.addEventListener('abort', () => {
-            disconnected = true
+            if (reqId) disconnected.add(reqId)
         })
         if (mode === 'text') return new Response('not JSON: upstream unavailable', { status: 503 })
         if (mode.startsWith('headers-')) {
@@ -168,7 +171,7 @@ const upstream = Bun.serve({
                     offset = end
                 },
                 cancel() {
-                    disconnected = true
+                    if (reqId) disconnected.add(reqId)
                 },
             }),
             { headers: { 'content-type': 'text/event-stream' } },
@@ -197,31 +200,28 @@ registry.register('cohere-fixture', new MockCohere())
 const local = { hostname: '127.0.0.1', port: upstream.port!, protocol: 'http' as const }
 const native = Object.assign(new AnthropicProvider(), local)
 const gemini = Object.assign(new GeminiProvider(), local)
-const proxy = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    idleTimeout: 0,
-    fetch(req) {
-        const url = new URL(req.url)
-        return forwardProxyRequest(
-            req,
-            url,
-            url.pathname.startsWith('/native')
-                ? { provider: native, prefix: '/native' }
-                : url.pathname.startsWith('/google')
-                  ? { provider: gemini, prefix: '/google' }
-                  : undefined,
-        )
-    },
-})
+passthroughProviders.native = native
+passthroughProviders.google = gemini
+const proxy = createProxyServer('127.0.0.1', 0)
 afterAll(() => {
+    delete passthroughProviders.native
+    delete passthroughProviders.google
     proxy.stop(true)
     upstream.stop(true)
     db.close()
     rmSync(directory, { recursive: true, force: true })
 })
-async function send(route: string, stream = true, extraHeaders = {}) {
-    return fetch(new URL(route, proxy.url), {
+async function send(
+    route: string,
+    stream = true,
+    extraHeaders: Record<string, string> = {},
+    mode = 'anthropic',
+    reqId?: string,
+) {
+    const target = new URL(route, proxy.url)
+    target.searchParams.set('_mode', mode)
+    if (reqId) target.searchParams.set('_id', reqId)
+    return fetch(target, {
         method: 'POST',
         headers: {
             'content-type': 'application/json',
@@ -239,7 +239,6 @@ async function send(route: string, stream = true, extraHeaders = {}) {
     })
 }
 test('normalized Anthropic stream translates incremental text/tools/usage; native bytes stay native', async () => {
-    mode = 'anthropic'
     const normalized = await (
         await send('/fixture/v1/chat/completions?keep=a&keep=b&key=query-secret')
     ).text()
@@ -260,7 +259,7 @@ test('normalized Anthropic stream translates incremental text/tools/usage; nativ
     expect(normalized.endsWith('data: [DONE]\n\n')).toBe(true)
     expect(new URL(upstreamUrl).searchParams.getAll('keep')).toEqual(['a', 'b'])
     expect(upstreamAuth).toBe('fixture-secret')
-    expect(await (await send('/native/v1/messages')).text()).toBe(anthropic)
+    expect(await (await send('/passthrough/native/v1/messages')).text()).toBe(anthropic)
     const rows: any[] = db.getSpansByTraceId('shared-trace') as any[]
     expect(rows).toHaveLength(2)
     expect(new Set(rows.map((x) => x.id)).size).toBe(2)
@@ -274,10 +273,11 @@ test('normalized Anthropic stream translates incremental text/tools/usage; nativ
     expect(JSON.stringify(rows)).not.toContain('query-secret')
 })
 test('native Gemini recognizes URL streaming and logs model and final usage', async () => {
-    mode = 'gemini'
     const response = await send(
-        '/google/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse&key=query-secret',
+        '/passthrough/google/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse&key=query-secret',
         false,
+        {},
+        'gemini',
     )
     expect(await response.text()).toContain('Gemini text')
     const rows: any[] = db.getSpansByTraceId('shared-trace') as any[]
@@ -288,18 +288,21 @@ test('native Gemini recognizes URL streaming and logs model and final usage', as
     })
 })
 test('non-JSON upstream errors keep status and body without rereading consumed streams', async () => {
-    mode = 'text'
-    for (const route of ['/native/v1/messages', '/plain/v1/chat/completions']) {
-        const response = await send(route, false)
+    for (const route of ['/passthrough/native/v1/messages', '/plain/v1/chat/completions']) {
+        const response = await send(route, false, {}, 'text')
         expect(response.status).toBe(503)
         expect(await response.text()).toContain('upstream unavailable')
     }
 })
 test('Cohere HTTP errors preserve actionable payloads for clients and stored traces', async () => {
-    mode = 'cohere-error'
-    const response = await send('/cohere-fixture/v1/chat/completions', false, {
-        'x-trace-id': 'cohere-error-trace',
-    })
+    const response = await send(
+        '/cohere-fixture/v1/chat/completions',
+        false,
+        {
+            'x-trace-id': 'cohere-error-trace',
+        },
+        'cohere-error',
+    )
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ id: 'cohere-error', message: 'Model not found' })
     const row: any = db.getSpansByTraceId('cohere-error-trace')[0]
@@ -310,10 +313,14 @@ test('Cohere HTTP errors preserve actionable payloads for clients and stored tra
     })
 })
 test('Responses stream is forwarded intact while tool calls and usage are persisted', async () => {
-    mode = 'responses-tool'
-    const response = await send('/plain/v1/responses', true, {
-        'x-trace-id': 'responses-tool-trace',
-    })
+    const response = await send(
+        '/plain/v1/responses',
+        true,
+        {
+            'x-trace-id': 'responses-tool-trace',
+        },
+        'responses-tool',
+    )
     expect(await response.text()).toContain('response.completed')
     const row: any = db.getSpansByTraceId('responses-tool-trace')[0]
     expect(row.total_tokens).toBe(12)
@@ -327,8 +334,12 @@ test('Responses stream is forwarded intact while tool calls and usage are persis
     })
 })
 test('OpenAI streams preserve named events, IDs, retry fields and comments across byte boundaries', async () => {
-    mode = 'named-events'
-    const response = await send('/plain/v1/responses', true, { 'x-trace-id': 'named-events' })
+    const response = await send(
+        '/plain/v1/responses',
+        true,
+        { 'x-trace-id': 'named-events' },
+        'named-events',
+    )
     expect(await response.text()).toBe(namedEvents)
     const row: any = db.getSpansByTraceId('named-events')[0]
     expect(row.total_tokens).toBe(12)
@@ -336,8 +347,7 @@ test('OpenAI streams preserve named events, IDs, retry fields and comments acros
 })
 test('normalized responses preserve upstream retry and request headers without hop-by-hop fields', async () => {
     for (const status of [200, 429, 204]) {
-        mode = `headers-${status}`
-        const response = await send('/plain/v1/chat/completions', false)
+        const response = await send('/plain/v1/chat/completions', false, {}, `headers-${status}`)
         expect(response.status).toBe(status)
         expect(response.headers.get('retry-after')).toBe('60')
         expect(response.headers.get('x-request-id')).toBe('upstream-fixture')
@@ -351,34 +361,33 @@ test('normalized responses preserve upstream retry and request headers without h
     }
 })
 test('configured deadline terminates stalled upstream and persists one failure', async () => {
-    mode = 'stall'
     process.env.PROXY_TIMEOUT_MS = '30'
-    const before = db.getSpanCount()
-    const response = await send('/plain/v1/chat/completions', false)
-    expect(response.status).toBe(504)
-    expect(db.getSpanCount()).toBe(before + 1)
-    process.env.PROXY_TIMEOUT_MS = '30000'
+    try {
+        const before = db.getSpanCount()
+        const response = await send('/plain/v1/chat/completions', false, {}, 'stall')
+        expect(response.status).toBe(504)
+        expect(db.getSpanCount()).toBe(before + 1)
+    } finally {
+        process.env.PROXY_TIMEOUT_MS = '30000'
+    }
 })
-test('an initial response longer than Bun default idle timeout remains usable', async () => {
-    mode = 'slow'
-    const response = await send('/plain/v1/chat/completions', false)
+test.concurrent('an initial response longer than Bun default idle timeout remains usable', async () => {
+    const response = await send('/plain/v1/chat/completions', false, {}, 'slow')
     expect(response.status).toBe(200)
     const body = (await response.json()) as { usage: { total_tokens: number } }
     expect(body.usage.total_tokens).toBe(5)
 }, 15000)
 
-test('a quiet streaming gap stays open; cancelling downstream stops upstream work', async () => {
-    mode = 'quiet'
-    const response = await send('/native/v1/messages')
+test.concurrent('a quiet streaming gap stays open; cancelling downstream stops upstream work', async () => {
+    const response = await send('/passthrough/native/v1/messages', true, {}, 'quiet')
     expect(await response.text()).toBe(anthropic)
-    mode = 'quiet'
-    disconnected = false
-    const cancellation = await send('/native/v1/messages')
+    const cancelId = crypto.randomUUID()
+    const cancellation = await send('/passthrough/native/v1/messages', true, {}, 'quiet', cancelId)
     const reader = cancellation.body!.getReader()
     await reader.read()
     await reader.cancel()
-    for (let i = 0; i < 50 && !disconnected; i++) await Bun.sleep(10)
-    expect(disconnected).toBe(true)
+    for (let i = 0; i < 50 && !disconnected.has(cancelId); i++) await Bun.sleep(10)
+    expect(disconnected.has(cancelId)).toBe(true)
 }, 15000)
 
 test('translated and passthrough Anthropic calls share provider, service and cache-token capture', async () => {
@@ -392,9 +401,8 @@ test('translated and passthrough Anthropic calls share provider, service and cac
     const rowsFor = (trace: string) => db.getSpansByTraceId(trace) as any[]
 
     // Streaming: both modes against the same upstream.
-    mode = 'anthropic'
-    for (const route of ['/fixture/v1/chat/completions', '/native/v1/messages'])
-        await (await send(route, true, { 'x-trace-id': 'stream-cache-trace' })).text()
+    for (const route of ['/fixture/v1/chat/completions', '/passthrough/native/v1/messages'])
+        await (await send(route, true, { 'x-trace-id': 'stream-cache-trace' }, 'anthropic')).text()
     const streamed = rowsFor('stream-cache-trace')
     expect(streamed.map((row) => row.provider)).toEqual(['anthropic', 'anthropic'])
     expect(streamed.map((row) => row.service_name)).toEqual(['unknown_service', 'unknown_service'])
@@ -402,11 +410,16 @@ test('translated and passthrough Anthropic calls share provider, service and cac
     expect(cacheFields(streamed[0]).cache_read_input_tokens).toBe(20)
 
     // Non-streaming: the translated route used to drop the cache counters.
-    mode = 'anthropic-json'
-    for (const route of ['/fixture/v1/chat/completions', '/native/v1/messages'])
+    for (const route of ['/fixture/v1/chat/completions', '/passthrough/native/v1/messages'])
         expect(
-            (await send(route, false, { 'x-trace-id': 'cache-trace', 'x-llmflow-service': 'cli' }))
-                .status,
+            (
+                await send(
+                    route,
+                    false,
+                    { 'x-trace-id': 'cache-trace', 'x-llmflow-service': 'cli' },
+                    'anthropic-json',
+                )
+            ).status,
         ).toBe(200)
     const plain = rowsFor('cache-trace')
     expect(plain).toHaveLength(2)
@@ -420,5 +433,4 @@ test('translated and passthrough Anthropic calls share provider, service and cac
             cache_read_input_tokens: 30,
         })
     }
-    mode = 'anthropic'
 })

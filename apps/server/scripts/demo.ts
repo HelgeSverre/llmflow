@@ -2,7 +2,7 @@
  * LLMFlow OTel GenAI Stress-Test Demo
  *
  * Generates spec-compliant OTLP/HTTP JSON traffic that exercises the GenAI
- * semantic conventions ingest path (packages/otlp/src/traces.js). Posts to
+ * semantic conventions ingest path (packages/otlp/src/traces.ts). Posts to
  * /v1/traces, /v1/logs, and /v1/metrics — same endpoints a real OTel SDK or
  * Collector would use.
  *
@@ -18,6 +18,7 @@
  * Usage:
  *   bun run demo                              # all 7 scenarios, one pass
  *   bun run demo -- --count=10                # loop everything 10 times
+ *   bun run demo -- --delay=0                 # skip pause between scenarios
  *   bun run demo -- --scenario=rag-pipeline   # one scenario only
  *   bun run demo -- --no-logs                 # skip log emission
  *   bun run demo -- --no-metrics              # skip metric emission
@@ -64,8 +65,27 @@ interface ScenarioResult {
 const LLMFLOW_URL = config.llmflowUrl || 'http://127.0.0.1:1337'
 
 const args = process.argv.slice(2)
-const COUNT = parseInt(args.find((a) => a.startsWith('--count='))?.split('=')[1] || '1', 10)
-const ONLY_SCENARIO = args.find((a) => a.startsWith('--scenario='))?.split('=')[1] || null
+const lastFlag = (prefix: string) => {
+    for (let i = args.length - 1; i >= 0; i--)
+        if (args[i].startsWith(prefix)) return args[i].slice(prefix.length)
+    return undefined
+}
+const rawCount = lastFlag('--count=')
+const COUNT = rawCount === undefined ? 1 : Number(rawCount)
+if (
+    rawCount !== undefined &&
+    (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(COUNT) || COUNT < 1)
+) {
+    console.error(`Invalid --count value "${rawCount}": expected an integer >= 1`)
+    process.exit(1)
+}
+const rawDelay = lastFlag('--delay=')
+const DELAY_MS = rawDelay === undefined ? 120 : Number(rawDelay)
+if (rawDelay !== undefined && (rawDelay === '' || !Number.isFinite(DELAY_MS) || DELAY_MS < 0)) {
+    console.error(`Invalid --delay value "${rawDelay}": expected a non-negative number`)
+    process.exit(1)
+}
+const ONLY_SCENARIO = lastFlag('--scenario=') || null
 const SKIP_LOGS = args.includes('--no-logs')
 const SKIP_METRICS = args.includes('--no-metrics')
 
@@ -1070,7 +1090,7 @@ async function run() {
                     `  ${c.red}✗${c.reset} ${scenarioName.padEnd(34)} ${c.red}${(err as Error).message}${c.reset}`,
                 )
             }
-            await sleep(jitter(120, 0.6))
+            if (DELAY_MS > 0) await sleep(jitter(DELAY_MS, 0.6))
         }
     }
 

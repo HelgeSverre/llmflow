@@ -11,11 +11,20 @@ export const logRoutes: Route[] = [
                 event_name: 'text',
                 trace_id: 'text',
                 severity_min: 'number',
+                date_from: 'number',
+                date_to: 'number',
                 q: 'text',
             })
+            if (!filters.ok) return filters.response
+            const paging = page(url)
+            if (!paging.ok) return paging.response
             return Response.json({
-                logs: db.getLogs({ ...page(url), filters }),
-                total: db.getLogCount(filters),
+                logs: db.getLogs({
+                    limit: paging.limit,
+                    offset: paging.offset,
+                    filters: filters.value,
+                }),
+                total: db.getLogCount(filters.value),
             })
         },
     ],

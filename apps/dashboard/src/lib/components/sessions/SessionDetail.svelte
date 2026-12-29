@@ -1,7 +1,7 @@
 <script lang="ts">
   import CopyButton from '../shared/CopyButton.svelte'
   import { formatTime, formatTimestamp, formatExactCost, plural } from '$lib/utils/format'
-  import { sessionsState, loadSession } from '$lib/stores/sessions.svelte'
+  import { sessionsState, sessionDetailState, loadSession } from '$lib/stores/sessions.svelte'
 
   interface Props {
     onOpenTrace: (traceId: string) => void
@@ -10,13 +10,16 @@
   let { onOpenTrace }: Props = $props()
 </script>
 
-{#if sessionsState.error}<p role="alert">
-    {sessionsState.error}<button
+{#if sessionDetailState.error}
+  <p role="alert">
+    {sessionDetailState.error}<button
       class="btn-secondary"
       onclick={() => sessionsState.selectedId && loadSession(sessionsState.selectedId)}
-      >Retry</button
     >
-  </p>{/if}
+      Retry
+    </button>
+  </p>
+{/if}
 {#if sessionsState.selected}
   <div class="session-detail">
     <header>
@@ -30,40 +33,43 @@
       <div class="summary">
         {plural(sessionsState.selected.traces.length, 'trace')} ·
         {plural(sessionsState.selected.summary.spans, 'span')} ·
-        {plural(sessionsState.selected.summary.tokens, 'token')} · {formatExactCost(
-          sessionsState.selected.summary.cost,
-        )}
+        {plural(sessionsState.selected.summary.tokens, 'token')} ·
+        {formatExactCost(sessionsState.selected.summary.cost)}
         {#if sessionsState.selected.summary.errors > 0}
-          · <span class="error"
-            >{plural(sessionsState.selected.summary.errors, 'trace')} with errors</span
-          >{/if}
+          ·
+          <span class="error">
+            {plural(sessionsState.selected.summary.errors, 'trace')} with errors
+          </span>
+        {/if}
       </div>
     </header>
     <ol class="trace-list">
       {#each sessionsState.selected.traces as t (t.trace_id)}
         <li>
           <button type="button" onclick={() => onOpenTrace(t.root_span_id)}>
-            <span class="time" title={formatTimestamp(t.started_at)}
-              >{formatTime(t.started_at)}</span
-            >
+            <span class="time" title={formatTimestamp(t.started_at)}>
+              {formatTime(t.started_at)}
+            </span>
             <span class="trace-id mono">{t.name || t.service_name || t.trace_id}</span>
             <span>{t.service_name || 'Service not supplied'}</span>
             <span class="spans">{plural(t.span_count, 'span')}</span>
             <span class="cost">{formatExactCost(t.cost)}</span>
             {#if t.has_error}
-              <span class="err">error</span>{/if}
+              <span class="err">error</span>
+            {/if}
           </button>
           <div class="trace-actions">
-            <CopyButton value={t.trace_id} label="trace ID" />{#if t.error_span_id}<button
-                class="btn-secondary"
-                onclick={() => onOpenTrace(t.error_span_id!)}>View failed span</button
-              >{/if}
+            <CopyButton value={t.trace_id} label="trace ID" />{#if t.error_span_id}
+              <button class="btn-secondary" onclick={() => onOpenTrace(t.error_span_id!)}>
+                View failed span
+              </button>
+            {/if}
           </div>
         </li>
       {/each}
     </ol>
   </div>
-{:else}
+{:else if sessionDetailState.loading}
   <div class="empty">Loading…</div>
 {/if}
 

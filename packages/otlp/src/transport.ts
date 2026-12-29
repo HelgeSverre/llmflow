@@ -1,12 +1,14 @@
-import { gunzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
 import { readBoundedBody } from '@llmflow/shared/body'
 import protobuf from 'protobufjs/light'
 import { base64IdToHex } from './ids'
-// Generated from opentelemetry-proto v1.11.0. License: licenses/opentelemetry-proto.txt at the repository root.
+// Generated from opentelemetry-proto v1.11.0. License: apps/server/licenses/opentelemetry-proto.txt.
 import protoJson from './proto.json' with { type: 'json' }
 
 export type Signal = 'trace' | 'logs' | 'metrics'
 
+const gunzipAsync = promisify(gunzip)
 const root = protobuf.Root.fromJSON(protoJson as protobuf.INamespace)
 const INPUT_LIMIT = 4 * 1024 * 1024
 const OUTPUT_LIMIT = 16 * 1024 * 1024
@@ -64,7 +66,7 @@ export async function decodeOtlpRequest(request: Request, signal: Signal) {
     if (!bytes) fail(413, 'OTLP request exceeds 4 MiB')
     if (encoding === 'gzip') {
         try {
-            bytes = gunzipSync(bytes, { maxOutputLength: OUTPUT_LIMIT })
+            bytes = await gunzipAsync(bytes, { maxOutputLength: OUTPUT_LIMIT })
         } catch (error) {
             fail(
                 (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? 413 : 400,

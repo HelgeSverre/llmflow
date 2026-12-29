@@ -12,8 +12,8 @@
     "e2e/*"
   ],
   "catalog": {
-    "@playwright/test": "^1.60.0",
-    "typescript": "^6.0.3"
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2"
   },
   "scripts": {
     "start": "bun run --filter llmflow start",
@@ -25,20 +25,20 @@
     "build": "bun run --filter llmflow build",
     "demo": "bun run --filter llmflow demo",
     "demo:many": "bun run --filter llmflow demo:many",
-    "test": "bun run test:server && bun run test:dashboard",
-    "test:server": "bun test --isolate --path-ignore-patterns='**/live/**' apps/server packages",
+    "test": "bun run --parallel --no-exit-on-error test:server test:dashboard",
+    "test:server": "bun test --parallel --path-ignore-patterns='**/live/**' apps/server packages",
     "test:dashboard": "bun run --filter @llmflow/dashboard test",
     "test:live": "bun test --isolate apps/server/test/live",
     "test:e2e": "bunx playwright test",
     "test:e2e:headed": "bunx playwright test --headed",
     "test:e2e:ui": "bunx playwright test --ui",
-    "typecheck": "bun run --filter '*' typecheck && tsc -p tsconfig.json",
+    "typecheck": "bun run --parallel --filter '*' typecheck && tsc -p tsconfig.json",
     "lint": "oxlint --deny-warnings",
     "lint:fix": "oxlint --fix",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "check": "bun run typecheck && bun run lint && bun run format:check",
-    "test:package": "bun run scripts/test-package.ts && bun run scripts/test-sdk-package.ts",
+    "test:package": "bun run --parallel --no-exit-on-error scripts/test-package.ts scripts/test-sdk-package.ts",
     "pricing:refresh": "bun run scripts/refresh-pricing-fallback.ts",
     "release": "bun run scripts/release.ts",
     "env:docs": "bun run scripts/gen-env-docs.ts && oxfmt README.md .env.example apps/server/bin/llmflow.js"
@@ -46,9 +46,9 @@
   "devDependencies": {
     "@llmflow/shared": "workspace:*",
     "@playwright/test": "catalog:",
-    "@types/bun": "^1.3.14",
-    "oxfmt": "0.70.0",
-    "oxlint": "1.85.0",
+    "@types/bun": "^1.5.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
     "typescript": "catalog:"
   }
 }

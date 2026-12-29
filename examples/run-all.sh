@@ -123,7 +123,7 @@ fi
 echo ""
 
 # Check traces were logged
-TRACE_COUNT=$(curl --fail --silent --show-error --max-time 5 "${LLMFLOW_URL%/}/api/stats" | grep -o '"total_requests":[0-9]*' | cut -d: -f2)
+TRACE_COUNT=$(curl --fail --silent --show-error --max-time 5 "${LLMFLOW_URL%/}/api/stats" | grep -o '"request_count":[0-9]*' | cut -d: -f2)
 echo "Total traces in LLMFlow: $TRACE_COUNT"
 
 exit $FAILED

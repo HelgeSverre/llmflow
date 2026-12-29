@@ -1,6 +1,6 @@
+import { createLoader, createLoadState } from '$lib/load-state.svelte'
 import { api } from '$lib/api/client'
-import { onMessage } from './websocket.svelte'
-import { tabState } from './tabs.svelte'
+import { onLiveEvents } from './live'
 
 export interface SessionSummary {
   session_id: string
@@ -31,87 +31,93 @@ export interface SessionDetail {
   summary: { cost: number; tokens: number; spans: number; errors: number }
 }
 
+export const sessionsListState = createLoadState()
+export const sessionDetailState = createLoadState()
+
 export const sessionsState = $state({
   list: [] as SessionSummary[],
   total: 0,
   q: '',
-  loaded: false,
   view: 'list' as 'list' | 'detail',
   limit: 50,
   offset: 0,
   selected: null as SessionDetail | null,
   selectedId: null as string | null,
-  loading: false,
-  error: null as string | null,
 })
 
-let listRequest = 0
+const listLoader = createLoader(sessionsListState, (e) =>
+  e instanceof Error ? e.message : 'Could not load sessions.',
+)
+const detailLoader = createLoader(sessionDetailState, (e) =>
+  e instanceof Error ? e.message : 'Could not load session.',
+)
+
 let pendingPage: { limit: number; offset: number } | null = null
+
 export async function loadSessions(
   limit = pendingPage?.limit ?? sessionsState.limit,
   offset = pendingPage?.offset ?? sessionsState.offset,
 ) {
-  if (sessionsState.view === 'list') detailRequest++
+  if (sessionsState.view === 'list') detailLoader.cancel()
   pendingPage = { limit, offset }
-  const request = ++listRequest
-  sessionsState.loading = true
-  try {
-    const r = await api.get<{ sessions: SessionSummary[]; total: number }>(
-      `/api/sessions?limit=${limit}&offset=${offset}${sessionsState.q ? `&q=${encodeURIComponent(sessionsState.q)}` : ''}`,
-    )
-    if (request !== listRequest) return
-    sessionsState.limit = limit
-    sessionsState.offset = offset
-    sessionsState.loaded = true
-    sessionsState.list = r.sessions
-    sessionsState.total = r.total
-    sessionsState.error = null
-  } catch (e) {
-    if (request === listRequest) sessionsState.error = (e as Error).message
-  } finally {
-    if (request === listRequest) {
-      pendingPage = null
-      sessionsState.loading = false
-    }
+  let reloadOffset: number | null = null
+  const ok = await listLoader.run(
+    (signal) =>
+      api.get<{ sessions: SessionSummary[]; total: number }>(
+        `/api/sessions?limit=${limit}&offset=${offset}${sessionsState.q ? `&q=${encodeURIComponent(sessionsState.q)}` : ''}`,
+        { signal },
+      ),
+    (r) => {
+      sessionsState.limit = limit
+      sessionsState.total = r.total
+      if (r.total === 0) {
+        sessionsState.offset = 0
+        sessionsState.list = []
+      } else if (offset >= r.total) {
+        const clamped = Math.floor((r.total - 1) / limit) * limit
+        sessionsState.offset = clamped
+        sessionsState.list = r.sessions
+        if (r.sessions.length === 0 && clamped !== offset) reloadOffset = clamped
+      } else {
+        sessionsState.offset = offset
+        sessionsState.list = r.sessions
+      }
+    },
+    {
+      onSettled: () => {
+        pendingPage = null
+      },
+    },
+  )
+  if (ok && reloadOffset !== null) {
+    await loadSessions(limit, reloadOffset)
   }
 }
 
-let detailRequest = 0
 export async function loadSession(id: string) {
-  listRequest++
+  listLoader.cancel()
   pendingPage = null
   sessionsState.view = 'detail'
-  const request = ++detailRequest
-  if (sessionsState.selectedId !== id) sessionsState.selected = null
+  const isSameSession = sessionsState.selectedId === id && sessionsState.selected !== null
+  if (!isSameSession) sessionsState.selected = null
   sessionsState.selectedId = id
-  sessionsState.loading = true
-  try {
-    const detail = await api.get<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`)
-    if (request !== detailRequest) return
-    sessionsState.selected = detail
-    sessionsState.error = null
-  } catch (e) {
-    if (request === detailRequest) sessionsState.error = (e as Error).message
-  } finally {
-    if (request === detailRequest) sessionsState.loading = false
-  }
+  await detailLoader.run(
+    (signal) => api.get<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
+    (detail) => {
+      sessionsState.selected = detail
+    },
+    { resetOnStart: !isSameSession },
+  )
+}
+
+export function isSessionLoading(id: string): boolean {
+  return sessionDetailState.loading && sessionsState.selectedId === id
 }
 
 export function initSessionsSync(refresh: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const unsubscribe = onMessage((msg) => {
-    if (tabState.current !== 'sessions' || timer) return
-    if (msg.type !== 'new_trace' && msg.type !== 'new_span') return
-    timer = setTimeout(() => {
-      timer = undefined
-      if (tabState.current === 'sessions') refresh()
-    }, 50)
-  })
-  return () => {
-    unsubscribe()
-    clearTimeout(timer)
-    listRequest++
+  return onLiveEvents('sessions', ['new_trace', 'new_span'], 50, refresh, () => {
+    listLoader.cancel()
     pendingPage = null
-    detailRequest++
-  }
+    detailLoader.cancel()
+  })
 }

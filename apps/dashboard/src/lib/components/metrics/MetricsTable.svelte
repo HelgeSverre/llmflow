@@ -19,10 +19,16 @@
 </script>
 
 {#if metrics.length === 0}
-  {#if Object.values(metricFilters).some(Boolean)}<EmptyState
-      message="No results match these filters."
-    /><button class="btn-secondary" onclick={clearFilters}>Clear filters</button>
-  {:else}<EmptyState message="No metrics found. Send OTLP metrics to /v1/metrics" />{/if}
+  {#if Object.values(metricFilters).some(Boolean)}
+    <EmptyState message="No results match these filters." /><button
+      class="btn-secondary"
+      onclick={clearFilters}
+    >
+      Clear filters
+    </button>
+  {:else}
+    <EmptyState message="No metrics found. Send OTLP metrics to /v1/metrics" />
+  {/if}
 {:else}
   <table data-testid="metrics-table">
     <thead>
@@ -44,11 +50,11 @@
             </span>
           </td>
           <td>{metric.name}</td>
-          <td
-            ><span class="metric-value"
-              >{formatValue(metric)}{metric.unit ? ` ${metric.unit}` : ''}</span
-            ></td
-          >
+          <td>
+            <span class="metric-value">
+              {formatValue(metric)}{metric.unit ? ` ${metric.unit}` : ''}
+            </span>
+          </td>
           <td>
             {#if metric.service_name}
               <span class="service-badge">{metric.service_name}</span>

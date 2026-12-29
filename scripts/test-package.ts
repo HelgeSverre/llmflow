@@ -1,36 +1,36 @@
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { freePort, waitForHealth } from '@llmflow/shared/net'
+import { installTarball, listTarball, packTarball, readTarballFile, run } from './pack-helpers'
+
+const TEXT_EXTENSIONS = new Set([
+    '.js',
+    '.mjs',
+    '.cjs',
+    '.ts',
+    '.mts',
+    '.cts',
+    '.json',
+    '.map',
+    '.html',
+    '.css',
+    '.svg',
+    '.txt',
+    '.md',
+    '.xml',
+    '.yml',
+    '.yaml',
+])
+
 const directory = mkdtempSync(path.join(tmpdir(), 'llmflow-package-'))
 const root = path.resolve(import.meta.dir, '..')
 const packageRoot = path.join(root, 'apps/server')
 let server: ReturnType<typeof Bun.spawn> | undefined
-async function run(args: string[], cwd: string, env = process.env) {
-    const child = Bun.spawn(args, { cwd, env, stdout: 'pipe', stderr: 'pipe' })
-    const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-    ])
-    if (code !== 0) throw new Error(`${args.join(' ')} (${code}): ${stderr}`)
-    return stdout
-}
 try {
     // bun pm pack is the publish path: it runs prepack and rewrites workspace:/catalog: specifiers.
-    const tarball = (
-        await run(['bun', 'pm', 'pack', '--quiet', '--destination', directory], packageRoot)
-    )
-        .trim()
-        .split('\n')
-        .at(-1)!
-    const tarballPath = path.isAbsolute(tarball)
-        ? tarball
-        : path.join(directory, path.basename(tarball))
-    const paths = (await run(['tar', '-tzf', tarballPath], directory))
-        .trim()
-        .split('\n')
-        .map((file) => file.replace(/^package\//, ''))
+    const tarballPath = await packTarball(packageRoot, directory)
+    const paths = await listTarball(tarballPath, directory)
     for (const required of [
         'package.json',
         'bin/llmflow.js',
@@ -46,20 +46,21 @@ try {
     const packedBytes = Bun.file(tarballPath).size
     if (packedBytes > 700_000)
         throw new Error(`Tarball is ${packedBytes} bytes; expected under 700 kB`)
-    const manifest = await run(['tar', '-xzOf', tarballPath, 'package/package.json'], directory)
+    const manifest = await readTarballFile(tarballPath, 'package/package.json', directory)
     const specifier = manifest.match(/"(workspace|catalog):[^"]*"/)
     if (specifier) throw new Error(`Packed manifest keeps a ${specifier[0]} specifier`)
     const consumer = path.join(directory, 'consumer')
-    mkdirSync(consumer)
-    writeFileSync(path.join(consumer, 'package.json'), '{"private":true}')
-    await run(['npm', 'install', '--ignore-scripts', '--offline', tarballPath], consumer)
+    await installTarball(tarballPath, consumer)
     const installed = path.join(consumer, 'node_modules/llmflow')
     let unpackedBytes = 0
     // No build-machine paths may ship: the checkout, the home directory or any /Users/<name>/.
     const leaks = [root, homedir(), /\/Users\/[^/\s"']+\//]
     for (const file of new Bun.Glob('**/*').scanSync({ cwd: installed, dot: true })) {
-        const text = await Bun.file(path.join(installed, file)).text()
-        unpackedBytes += Buffer.byteLength(text)
+        const entry = Bun.file(path.join(installed, file))
+        unpackedBytes += entry.size
+        const ext = path.extname(file).toLowerCase()
+        if (!TEXT_EXTENSIONS.has(ext) && path.basename(file) !== 'LICENSE') continue
+        const text = await entry.text()
         for (const leak of leaks)
             if (typeof leak === 'string' ? text.includes(leak) : leak.test(text))
                 throw new Error(`${file} contains a build-machine path (${leak})`)

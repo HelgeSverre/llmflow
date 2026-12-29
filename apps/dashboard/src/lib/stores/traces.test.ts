@@ -4,7 +4,13 @@ vi.mock('$lib/api/client', () => ({ api: { get: vi.fn() } }))
 vi.mock('./websocket.svelte', () => ({ onMessage: vi.fn(() => () => {}) }))
 
 import { api } from '$lib/api/client'
-import { clearSelection, selectedTrace, selectedTraceId, selectTrace } from './traces.svelte'
+import {
+  clearSelection,
+  selectedTrace,
+  selectedTraceId,
+  selectTrace,
+  tracesDetailState,
+} from './traces.svelte'
 
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -17,17 +23,27 @@ function deferred() {
 }
 
 function request() {
-  const detail = deferred()
   const tree = deferred()
-  vi.mocked(api.get).mockReturnValueOnce(detail.promise).mockReturnValueOnce(tree.promise)
+  vi.mocked(api.get).mockReturnValueOnce(tree.promise)
   return {
     resolve(id: string) {
-      detail.resolve({ trace: { id } })
-      tree.resolve({ spans: [] })
+      tree.resolve({
+        trace: { partial: false },
+        spans: [
+          {
+            id,
+            trace_id: id,
+            parent_id: null,
+            timestamp: 100,
+            span_name: id,
+            duration_ms: 10,
+            children: [],
+          },
+        ],
+      })
     },
     reject() {
-      detail.reject(new Error('obsolete'))
-      tree.resolve({ spans: [] })
+      tree.reject(new Error('obsolete'))
     },
   }
 }
@@ -51,7 +67,7 @@ describe('trace selection ordering', () => {
         if (reject) old.reject()
         else old.resolve('old')
         await first
-        expect(selectedTrace.value?.trace.id).toBe('new')
+        expect(selectedTrace.value?.spans[0]?.id).toBe('new')
         expect(selectedTraceId.value).toBe(sameId ? 'a' : 'b')
         log.mockRestore()
       })
@@ -66,6 +82,41 @@ describe('trace selection ordering', () => {
     await first
     expect(selectedTrace.value).toBeNull()
     expect(selectedTraceId.value).toBeNull()
+  })
+
+  it('encodes the span ID and fetches only /tree', async () => {
+    const req = request()
+    const done = selectTrace('span/with?special#chars')
+    req.resolve('span/with?special#chars')
+    await done
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/spans/span%2Fwith%3Fspecial%23chars/tree',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('preserves loaded trace on same-ID refresh but clears on trace switch', async () => {
+    const first = request()
+    const p1 = selectTrace('a')
+    first.resolve('a')
+    await p1
+    expect(tracesDetailState.loaded).toBe(true)
+
+    const refresh = request()
+    const p2 = selectTrace('a')
+    expect(selectedTrace.value?.spans[0]?.id).toBe('a')
+    expect(tracesDetailState.loaded).toBe(true)
+    refresh.resolve('a')
+    await p2
+
+    const other = request()
+    const p3 = selectTrace('b')
+    expect(selectedTrace.value).toBeNull()
+    expect(tracesDetailState.loaded).toBe(false)
+    other.resolve('b')
+    await p3
+    expect(selectedTrace.value?.spans[0]?.id).toBe('b')
   })
 })
 

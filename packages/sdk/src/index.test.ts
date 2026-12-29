@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test'
+import type { SpanContext } from './index'
 
 const received: Record<string, any>[] = []
 const collector = Bun.serve({
@@ -12,18 +13,13 @@ const collector = Bun.serve({
 })
 afterAll(() => collector.stop(true))
 
-// The SDK reads LLMFLOW_URL on import.
-process.env.LLMFLOW_URL = collector.url.origin
+// Import SDK before setting LLMFLOW_URL to verify lazy env reading too.
+delete process.env.LLMFLOW_URL
 const sdk = await import('./index')
-
-// Spans are sent without awaiting; wait until the expected number arrived.
-async function spans(count: number) {
-    for (let attempt = 0; attempt < 100 && received.length < count; attempt++) await Bun.sleep(10)
-    return received
-}
 
 beforeEach(() => {
     received.length = 0
+    process.env.LLMFLOW_URL = collector.url.origin
 })
 
 test('trace and nested spans share a trace and link parents', async () => {
@@ -39,8 +35,9 @@ test('trace and nested spans share a trace and link parents', async () => {
             return ['doc']
         })
     })
+    await sdk.flush()
     expect(result).toEqual(['doc'])
-    const [child, root] = await spans(2)
+    const [child, root] = received
     expect(root!.span_type).toBe('trace')
     expect(root!.parent_id).toBeNull()
     expect(child!.span_type).toBe('retrieval')
@@ -52,7 +49,56 @@ test('trace and nested spans share a trace and link parents', async () => {
     expect(sdk.currentTraceHeaders()).toEqual({})
 })
 
-test('span options are sent and primitive outputs are wrapped', async () => {
+test('nested trace() starts an independent root without inheriting outer parent_id', async () => {
+    let outerCtx: SpanContext | null = null
+    let innerCtx: SpanContext | null = null
+    let sameTraceCtx: SpanContext | null = null
+
+    await sdk.trace('outer', async () => {
+        outerCtx = sdk.getCurrentSpan()
+        await sdk.trace('inner', () => {
+            innerCtx = sdk.getCurrentSpan()
+        })
+        await sdk.span({ type: 'tool', name: 'same-trace', traceId: outerCtx!.traceId }, () => {
+            sameTraceCtx = sdk.getCurrentSpan()
+        })
+    })
+    await sdk.flush()
+
+    expect(innerCtx!.traceId).not.toBe(outerCtx!.traceId)
+    expect(innerCtx!.parentId).toBeNull()
+    expect(sameTraceCtx!.traceId).toBe(outerCtx!.traceId)
+    expect(sameTraceCtx!.parentId).toBe(outerCtx!.spanId)
+
+    const innerSent = received.find((s) => s.span_name === 'inner')
+    expect(innerSent!.parent_id).toBeNull()
+    expect(innerSent!.trace_id).toBe(innerCtx!.traceId)
+})
+
+test('LLMFLOW_URL is read lazily and trailing slashes are stripped', async () => {
+    const receivedSecond: Record<string, any>[] = []
+    const secondCollector = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch(request) {
+            if (request.method === 'POST' && new URL(request.url).pathname === '/api/spans')
+                receivedSecond.push((await request.json()) as Record<string, any>)
+            return Response.json({})
+        },
+    })
+    try {
+        process.env.LLMFLOW_URL = `${secondCollector.url.origin}///`
+        await sdk.span('custom', 'lazy-url', () => 'ok')
+        await sdk.flush()
+        expect(receivedSecond).toHaveLength(1)
+        expect(receivedSecond[0]!.span_name).toBe('lazy-url')
+        expect(received).toHaveLength(0)
+    } finally {
+        secondCollector.stop(true)
+    }
+})
+
+test('span options are sent, primitive outputs are wrapped, and undefined maps to null', async () => {
     await sdk.span(
         {
             type: 'tool',
@@ -64,8 +110,11 @@ test('span options are sent and primitive outputs are wrapped', async () => {
         },
         () => 42,
     )
-    const [sent] = await spans(1)
-    expect(sent).toMatchObject({
+    await sdk.span('tool', 'void-fn', () => undefined)
+    await sdk.flush()
+
+    const [lookup, voidSpan] = received
+    expect(lookup).toMatchObject({
         span_type: 'tool',
         span_name: 'lookup',
         input: { q: 1 },
@@ -76,6 +125,38 @@ test('span options are sent and primitive outputs are wrapped', async () => {
         status: 200,
         error: null,
     })
+    expect(voidSpan!.output).toBeNull()
+})
+
+test('circular references, shared DAG objects and BigInt payloads serialize without dropping spans', async () => {
+    const shared = { label: 'reused' }
+    const circular: Record<string, unknown> = {
+        id: 12345678901234567890n,
+        first: shared,
+        second: shared,
+    }
+    circular.self = circular
+
+    await sdk.span(
+        {
+            type: 'tool',
+            name: 'complex-payload',
+            input: circular,
+            attributes: { big: 99n },
+        },
+        () => circular,
+    )
+    await sdk.flush()
+
+    expect(received).toHaveLength(1)
+    expect(received[0]!.input).toEqual({
+        id: '12345678901234567890',
+        first: { label: 'reused' },
+        second: { label: 'reused' },
+        self: '[Circular]',
+    })
+    expect(received[0]!.output).toEqual(received[0]!.input)
+    expect(received[0]!.attributes).toEqual({ big: '99' })
 })
 
 test('a failing span is recorded with status 500 and rethrows', async () => {
@@ -84,7 +165,8 @@ test('a failing span is recorded with status 500 and rethrows', async () => {
             throw new Error('nope')
         }),
     ).rejects.toThrow('nope')
-    const [sent] = await spans(1)
+    await sdk.flush()
+    const [sent] = received
     expect(sent).toMatchObject({ status: 500, error: 'nope' })
 })
 
@@ -105,28 +187,51 @@ test('traced works as a standard and as a legacy decorator', async () => {
     sdk.traced('chain', 'legacy-name')({}, 'run', descriptor)
     expect(await descriptor.value.call({ goal: 'done' })).toBe('done')
 
-    const sent = await spans(2)
-    expect(sent.map((s) => [s.span_type, s.span_name])).toEqual([
+    await sdk.flush()
+    expect(received.map((s) => [s.span_type, s.span_name])).toEqual([
         ['agent', 'plan'],
         ['chain', 'legacy-name'],
     ])
 })
 
-test('wrapOpenAI adds the current trace headers to chat completion calls', async () => {
-    const calls: any[] = []
+test('wrapOpenAI merges plain and Headers instances and wraps responses.create', async () => {
+    const chatCalls: any[] = []
+    const responseCalls: any[] = []
     const client = sdk.wrapOpenAI({
         chat: {
             completions: {
-                create: async (body: unknown, options?: { headers?: Record<string, string> }) => {
-                    calls.push(options)
+                create: async (body: unknown, options?: { headers?: any }) => {
+                    chatCalls.push(options)
                     return body
                 },
             },
         },
+        responses: {
+            create: async (body: unknown, options?: { headers?: any }) => {
+                responseCalls.push(options)
+                return body
+            },
+        },
     })
-    await sdk.trace('wrapped', () => client.chat.completions.create({}, { headers: { a: '1' } }))
-    expect(calls[0].headers.a).toBe('1')
-    expect(calls[0].headers['x-trace-id']).toMatch(/^[0-9a-f-]{36}$/)
+
+    const originalHeaders = new Headers({ 'x-custom': 'keep-me' })
+    await sdk.trace('wrapped', async () => {
+        await client.chat.completions.create({}, { headers: { a: '1' } })
+        await client.chat.completions.create({}, { headers: originalHeaders })
+        await client.responses.create({}, { headers: { b: '2' } })
+    })
+    await sdk.flush()
+
+    expect(chatCalls[0].headers.a).toBe('1')
+    expect(chatCalls[0].headers['x-trace-id']).toMatch(/^[0-9a-f-]{36}$/)
+
+    expect(chatCalls[1].headers).toBeInstanceOf(Headers)
+    expect(chatCalls[1].headers.get('x-custom')).toBe('keep-me')
+    expect(chatCalls[1].headers.get('x-trace-id')).toMatch(/^[0-9a-f-]{36}$/)
+    expect(originalHeaders.get('x-trace-id')).toBeNull()
+
+    expect(responseCalls[0].headers.b).toBe('2')
+    expect(responseCalls[0].headers['x-trace-id']).toMatch(/^[0-9a-f-]{36}$/)
 })
 
 test('generateId returns a UUID', () => {

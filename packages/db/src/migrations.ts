@@ -193,6 +193,38 @@ export function migrate(db: Database) {
         },
         // The table stores spans (TASK-105). SQLite carries its indexes and triggers along.
         () => db.exec('ALTER TABLE traces RENAME TO spans'),
+        // O(1) retention counters for logs/metrics and indexes for span/metric filters.
+        () => {
+            addColumns(db, 'retention_counts', {
+                log_count: 'INTEGER NOT NULL DEFAULT 0',
+                metric_count: 'INTEGER NOT NULL DEFAULT 0',
+            })
+            db.exec(`
+                UPDATE retention_counts
+                SET log_count = (SELECT COUNT(*) FROM logs),
+                    metric_count = (SELECT COUNT(*) FROM metrics)
+                WHERE id = 1;
+                CREATE TRIGGER IF NOT EXISTS log_count_insert AFTER INSERT ON logs BEGIN
+                    UPDATE retention_counts SET log_count = log_count + 1 WHERE id = 1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS log_count_delete AFTER DELETE ON logs BEGIN
+                    UPDATE retention_counts SET log_count = log_count - 1 WHERE id = 1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS metric_count_insert AFTER INSERT ON metrics BEGIN
+                    UPDATE retention_counts SET metric_count = metric_count + 1 WHERE id = 1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS metric_count_delete AFTER DELETE ON metrics BEGIN
+                    UPDATE retention_counts SET metric_count = metric_count - 1 WHERE id = 1;
+                END;
+                CREATE INDEX IF NOT EXISTS idx_spans_service_name ON spans(service_name);
+                CREATE INDEX IF NOT EXISTS idx_spans_provider ON spans(provider);
+                CREATE INDEX IF NOT EXISTS idx_metrics_cumulative_sum ON metrics(
+                    COALESCE(series_key, id),
+                    start_time_unix_nano,
+                    timestamp
+                ) WHERE metric_type = 'sum' AND aggregation_temporality = 2;
+            `)
+        },
     ]
     let scrubbed = false
     for (const [index, step] of steps.entries()) {

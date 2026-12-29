@@ -29,9 +29,10 @@
   <div class="pricing-banner" role="status" data-testid="pricing-banner">
     <span>
       <strong>Cost estimates may be stale.</strong>
-      LLMFlow couldn't reach the LiteLLM pricing source, so it's using a bundled fallback that's {staleDays}
-      days old. Costs and tokens are still recorded; per-model rates may not reflect current provider
-      pricing. Restart with network access to refresh.
+      LLMFlow couldn't reach the LiteLLM pricing source, so it's using a bundled fallback that's
+      {staleDays}
+      days old. Costs and tokens are still recorded; per-model rates may not reflect current
+      provider pricing. Restart with network access to refresh.
     </span>
     <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => (dismissed = true)}>
       ×
@@ -45,6 +46,7 @@
     align-items: flex-start;
     gap: 0.75rem;
     padding: 0.5rem 0.75rem;
+    flex-shrink: 0;
     background: var(--color-warning-bg, #fff8e1);
     color: var(--color-warning-fg, #5d4200);
     border-bottom: 1px solid var(--color-warning-border, #f0c674);

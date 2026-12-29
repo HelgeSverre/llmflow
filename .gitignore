@@ -2,7 +2,11 @@
 npm-debug.log
 .DS_Store
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 .env
 .env.*
 !.env.example
@@ -23,9 +27,10 @@ packages/*/dist/
 # Old root build output; the dashboard now builds into apps/server/dist/
 /public/
 
-# Copied from the repository root by the llmflow prepack script
+# Copied from the repository root by the prepack scripts
 apps/server/README.md
 apps/server/LICENSE
+packages/sdk/LICENSE
 
 # Examples are standalone projects; their lockfiles are not part of the workspace
 examples/*/bun.lock

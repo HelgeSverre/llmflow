@@ -23,7 +23,7 @@
 </script>
 
 {#if !selected}<p class="selection-hint">Select a record to inspect its details.</p>{/if}
-<div class="split-layout investigation" class:has-selection={selected}>
+<div class={['split-layout investigation', { 'has-selection': selected }]}>
   <div class="panel-left" bind:this={panel}>{@render list()}</div>
   {#if selected}
     <div class="inspector">

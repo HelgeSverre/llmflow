@@ -17,8 +17,7 @@
 </script>
 
 <div
-  class="span-row"
-  class:selected
+  class={['span-row', { selected }]}
   style="height: {ROW_HEIGHT_PX}px"
   onclick={() => onClick(row.id)}
   onkeydown={(e) => {
@@ -51,8 +50,11 @@
       <span class="caret-spacer"></span>
     {/if}
     <span class="span-name" title={row.name}>{row.name}</span>
-    {#if row.error || Number(row.status) >= 400}<span class="failure-badge">Error</span
-      >{:else if row.has_child_error}<span class="failure-badge">Child error</span>{/if}
+    {#if row.error || Number(row.status) >= 400}
+      <span class="failure-badge">Error</span>
+    {:else if row.has_child_error}
+      <span class="failure-badge">Child error</span>
+    {/if}
     <span class="span-type">{row.span_type ?? ''}</span>
   </div>
   <div class="bar-col">
@@ -121,6 +123,7 @@
   .bar-col {
     position: relative;
     height: 100%;
+    overflow: hidden;
   }
   .span-bar {
     position: absolute;

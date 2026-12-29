@@ -10,6 +10,7 @@
   let { span }: Props = $props()
 
   type TabKey = 'attributes' | 'input' | 'output' | 'request' | 'response'
+  const TABS: TabKey[] = ['attributes', 'input', 'output', 'request', 'response']
   let activeTab = $state<TabKey>('attributes')
   let preferredTab = $state<TabKey | null>(null)
   $effect(() => {
@@ -81,8 +82,11 @@
     <header>
       <div class="name">{span.name}</div>
       <div class="meta">
-        {#if span.error || Number(span.status) >= 400}<span class="failure-badge">Error</span
-          >{:else if span.has_child_error}<span class="failure-badge">Child error</span>{/if}
+        {#if span.error || Number(span.status) >= 400}
+          <span class="failure-badge">Error</span>
+        {:else if span.has_child_error}
+          <span class="failure-badge">Child error</span>
+        {/if}
         <span>{span.span_type ?? '—'}</span>
         <span>·</span>
         <span>{formatLatency(span.duration_ms as number | null)}</span>
@@ -96,20 +100,20 @@
         {/if}
       </div>
       {#if span.error}<p role="status">{String(span.error)}</p>{/if}
-      {#if span.timestamp != null || span.start_time != null}<p class="meta">
+      {#if span.timestamp != null || span.start_time != null}
+        <p class="meta">
           {formatTimestamp(Number(span.timestamp ?? span.start_time))}
-        </p>{/if}
+        </p>
+      {/if}
     </header>
     <nav class="tabs">
-      {#each ['attributes', 'input', 'output', 'request', 'response'] as tab}
-        {@const content = tabContent(span, tab as TabKey)}
+      {#each TABS as tab}
         <button
-          class:active={activeTab === tab}
-          class:muted={isEmpty(content)}
+          class={{ active: activeTab === tab, muted: isEmpty(tabContent(span, tab)) }}
           aria-current={activeTab === tab ? 'page' : undefined}
           onclick={() => {
-            preferredTab = tab as TabKey
-            activeTab = tab as TabKey
+            preferredTab = tab
+            activeTab = tab
           }}
         >
           {tab}

@@ -11,6 +11,8 @@
   import { severity, spanType } from '$lib/utils/badges'
   import EmptyState from '$lib/components/shared/EmptyState.svelte'
 
+  let { onClear = clearFilters }: { onClear?: () => void } = $props()
+
   function handleItemClick(item: TimelineItem) {
     selectTimelineItem(item)
   }
@@ -25,18 +27,25 @@
 
 <div class="timeline-list" data-testid="timeline-list">
   {#if timelineItems.length === 0}
-    {#if Object.values(timelineFilters).some(Boolean)}<EmptyState
-        message="No results match these filters."
-      /><button class="btn-secondary" onclick={clearFilters}>Clear filters</button
-      >{:else}<EmptyState
-        message="No timeline items. Send requests through the proxy or OTLP endpoints."
-      />{/if}
+    {#if Object.values(timelineFilters).some(Boolean)}
+      <EmptyState message="No results match these filters." /><button
+        class="btn-secondary"
+        onclick={onClear}
+      >
+        Clear filters
+      </button>
+    {:else}
+      <EmptyState message="No timeline items. Send requests through the proxy or OTLP endpoints." />
+    {/if}
   {:else}
     {#each timelineItems as item (item.id + item.type)}
       <div
-        class="timeline-item"
-        class:selected={selectedItem.value?.id === item.id &&
-          selectedItem.value?.type === item.type}
+        class={[
+          'timeline-item',
+          {
+            selected: selectedItem.value?.id === item.id && selectedItem.value?.type === item.type,
+          },
+        ]}
         onclick={() => handleItemClick(item)}
         onkeydown={(e) => handleKeyDown(e, item)}
         tabindex="0"
@@ -46,14 +55,19 @@
           <span
             class="span-badge span-{item.type === 'log'
               ? 'chain'
-              : spanType(item.data?.span_type as string | undefined)}">{item.type}</span
+              : spanType(item.data?.span_type as string | undefined)}"
           >
-          <span class="timeline-item-time" title={formatTimestamp(item.timestamp)}
-            >{formatTime(item.timestamp)}</span
-          >
+            {item.type}
+          </span>
+          <span class="timeline-item-time" title={formatTimestamp(item.timestamp)}>
+            {formatTime(item.timestamp)}
+          </span>
         </div>
-        {#if item.data?.error || Number(item.status) >= 400}<span class="failure-badge">Error</span
-          >{:else if item.data?.has_child_error}<span class="failure-badge">Child error</span>{/if}
+        {#if item.data?.error || Number(item.status) >= 400}
+          <span class="failure-badge">Error</span>
+        {:else if item.data?.has_child_error}
+          <span class="failure-badge">Child error</span>
+        {/if}
         <div class="timeline-item-title">{item.title}</div>
         {#if item.subtitle && item.subtitle !== item.service_name}
           <div class="timeline-item-subtitle">{item.subtitle}</div>
@@ -69,9 +83,9 @@
             <span class="timeline-meta-item">{formatCost(item.cost)}</span>
           {/if}
           {#if item.severity_text}
-            <span class="severity-badge severity-{severity(item.severity_text)}"
-              >{item.severity_text}</span
-            >
+            <span class="severity-badge severity-{severity(item.severity_text)}">
+              {item.severity_text}
+            </span>
           {/if}
           {#if item.service_name}
             <span class="service-badge">{item.service_name}</span>

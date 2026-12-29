@@ -11,6 +11,8 @@
   import { spanType } from '$lib/utils/badges'
   import EmptyState from '$lib/components/shared/EmptyState.svelte'
 
+  let { onClear = clearFilters }: { onClear?: () => void } = $props()
+
   function handleRowClick(trace: Trace) {
     selectTrace(trace.id)
   }
@@ -24,12 +26,16 @@
 </script>
 
 {#if traces.length === 0}
-  {#if Object.values(traceFilters).some(Boolean)}<EmptyState
-      message="No results match these filters."
-    /><button class="btn-secondary" onclick={clearFilters}>Clear filters</button>
-  {:else}<EmptyState
-      message="No traces found. Send requests through the proxy or ingest OTLP spans."
-    />{/if}
+  {#if Object.values(traceFilters).some(Boolean)}
+    <EmptyState message="No results match these filters." /><button
+      class="btn-secondary"
+      onclick={onClear}
+    >
+      Clear filters
+    </button>
+  {:else}
+    <EmptyState message="No traces found. Send requests through the proxy or ingest OTLP spans." />
+  {/if}
 {:else}
   <table data-testid="traces-table">
     <thead>
@@ -47,8 +53,7 @@
     <tbody id="tracesBody" data-testid="traces-body">
       {#each traces as trace (trace.id)}
         <tr
-          class="trace-row"
-          class:selected={trace.id === selectedTraceId.value}
+          class={['trace-row', { selected: trace.id === selectedTraceId.value }]}
           data-testid="trace-row"
           data-trace-id={trace.id}
           onclick={() => handleRowClick(trace)}
@@ -56,9 +61,9 @@
           tabindex="0"
           role="button"
         >
-          <td data-testid="trace-time" title={formatTimestamp(trace.timestamp)}
-            >{formatTime(trace.timestamp)}</td
-          >
+          <td data-testid="trace-time" title={formatTimestamp(trace.timestamp)}>
+            {formatTime(trace.timestamp)}
+          </td>
           <td data-testid="trace-type">
             <span class="span-badge span-{spanType(trace.span_type)}">
               {trace.span_type || 'LLM'}

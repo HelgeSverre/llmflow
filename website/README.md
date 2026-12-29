@@ -7,10 +7,10 @@ image-generation tooling. It is separate from the application dashboard build.
 the Docker build context excludes it. Run these commands from this directory:
 
 ```sh
-bun run dev      # Local static server on port 4000 (bunx serve@14.2.6)
+bun run dev      # Local static server on port 4000 (bunx serve)
 bun run og       # Regenerate og-image.png using headless Chromium
-bun run preview  # Deploy a Vercel preview (bunx vercel@59.25.4)
-bun run deploy   # Deploy production (bunx vercel@59.25.4)
+bun run preview  # Deploy a Vercel preview (bunx vercel)
+bun run deploy   # Deploy production (bunx vercel)
 ```
 
 `serve` and `vercel` are pinned in `package.json` and fetched by `bunx` on

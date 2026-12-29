@@ -31,7 +31,28 @@
   function parts(message: Record<string, unknown>): unknown[] {
     const body = message.parts ?? message.content
     if (Array.isArray(body)) return body
-    return body == null ? [message] : [body]
+    if (body == null) return message.tool_calls ? [] : [message]
+    return [body]
+  }
+
+  function renderPart(part: unknown): { heading?: string; body: unknown } {
+    if (!part || typeof part !== 'object') return { body: part }
+    const item = part as Record<string, unknown>
+    if (item.type === 'text') return { body: item.content ?? item.text }
+    if (item.type === 'tool_call' || item.type === 'tool_use') {
+      return {
+        heading: `Tool call: ${item.name ?? 'Unnamed tool'}`,
+        body: item.arguments ?? item.input,
+      }
+    }
+    if (item.type === 'tool_call_response' || item.type === 'tool_result') {
+      const id = item.id ?? item.tool_use_id
+      return {
+        heading: `Tool response${id ? `: ${id}` : ''}`,
+        body: item.response ?? item.result ?? item.content,
+      }
+    }
+    return { body: item }
   }
 </script>
 
@@ -40,26 +61,14 @@
     {#each messages as message}
       <article>
         <h3>{message.role}</h3>
-        {#each parts(message) as part}
-          {#if part && typeof part === 'object'}
-            {@const item = part as Record<string, unknown>}
-            {#if item.type === 'text'}
-              <pre>{format(item.content ?? item.text)}</pre>
-            {:else if item.type === 'tool_call' || item.type === 'tool_use'}
-              <h4>Tool call: {item.name ?? 'Unnamed tool'}</h4>
-              <pre>{format(item.arguments ?? item.input)}</pre>
-            {:else if item.type === 'tool_call_response' || item.type === 'tool_result'}
-              <h4>Tool response{item.id ? `: ${item.id}` : ''}</h4>
-              <pre>{format(item.response ?? item.result ?? item.content)}</pre>
-            {:else}
-              <pre>{format(item)}</pre>
-            {/if}
-          {:else}
-            <pre>{format(part)}</pre>
-          {/if}
+        {#each parts(message).map(renderPart) as entry}
+          {#if entry.heading}<h4>{entry.heading}</h4>{/if}
+          <pre>{format(entry.body)}</pre>
         {/each}
-        {#if message.tool_calls}<h4>Tool calls</h4>
-          <pre>{format(message.tool_calls)}</pre>{/if}
+        {#if message.tool_calls}
+          <h4>Tool calls</h4>
+          <pre>{format(message.tool_calls)}</pre>
+        {/if}
       </article>
     {/each}
   {:else}

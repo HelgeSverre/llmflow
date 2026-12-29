@@ -1,4 +1,4 @@
-import { createLoadState } from '$lib/load-state.svelte'
+import { createLoader, createLoadState } from '$lib/load-state.svelte'
 import { api } from '$lib/api/client'
 
 export interface DailyStats {
@@ -36,23 +36,17 @@ export const analytics = $state<Analytics>({
 })
 export const analyticsDays = $state<{ value: number }>({ value: 30 })
 
-let analyticsRequest = 0
 export const analyticsState = createLoadState()
+const analyticsLoader = createLoader(analyticsState, 'Could not load analytics.')
 
 export async function loadAnalytics() {
-  const request = ++analyticsRequest
-  analyticsState.loading = true
-  try {
-    const data = await api.get<Analytics>(`/api/analytics?days=${analyticsDays.value}`)
-    if (request !== analyticsRequest) return
-    analytics.daily = data.daily || []
-    analytics.by_service = data.by_service || []
-    analytics.by_model = data.by_model || []
-    analyticsState.loaded = true
-    analyticsState.error = ''
-  } catch (e) {
-    if (request === analyticsRequest) analyticsState.error = 'Could not load analytics.'
-  } finally {
-    if (request === analyticsRequest) analyticsState.loading = false
-  }
+  const days = analyticsDays.value
+  await analyticsLoader.run(
+    (signal) => api.get<Analytics>(`/api/analytics?days=${days}`, { signal }),
+    (data) => {
+      analytics.daily = data.daily || []
+      analytics.by_service = data.by_service || []
+      analytics.by_model = data.by_model || []
+    },
+  )
 }

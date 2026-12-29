@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 
-const LLMFLOW_URL = process.env.LLMFLOW_URL || 'http://127.0.0.1:1337'
+const DEFAULT_LLMFLOW_URL = 'http://127.0.0.1:1337'
+const SEND_TIMEOUT_MS = 5000
 
 export type SpanType =
     | 'trace'
@@ -38,6 +39,7 @@ export interface TraceHeaders {
 }
 
 const storage = new AsyncLocalStorage<SpanContext>()
+const inFlight = new Set<Promise<void>>()
 
 /** A random UUID, the ID format LLMFlow uses for spans and traces. */
 export function generateId(): string {
@@ -56,18 +58,51 @@ export function currentTraceHeaders(): TraceHeaders {
     return { 'x-trace-id': context.traceId, 'x-parent-id': context.spanId }
 }
 
-async function sendSpan(body: Record<string, unknown>) {
-    try {
-        const response = await fetch(`${LLMFLOW_URL}/api/spans`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-        })
-        if (!response.ok) console.error(`[llmflow] Failed to send span: ${response.status}`)
-    } catch (error) {
-        // Tracing must never break the application; only report when asked to.
-        if (process.env.LLMFLOW_VERBOSE)
-            console.error('[llmflow] Failed to send span:', (error as Error).message)
+function getEndpointUrl(): string {
+    const base = (process.env.LLMFLOW_URL || DEFAULT_LLMFLOW_URL).replace(/\/+$/, '')
+    return `${base}/api/spans`
+}
+
+function safeStringify(value: unknown): string {
+    const ancestors: object[] = []
+    return JSON.stringify(value, function (this: unknown, _key, val) {
+        if (typeof val === 'bigint') return val.toString()
+        if (typeof val !== 'object' || val === null) return val
+        while (ancestors.length > 0 && ancestors.at(-1) !== this) {
+            ancestors.pop()
+        }
+        if (ancestors.includes(val)) return '[Circular]'
+        ancestors.push(val)
+        return val
+    })
+}
+
+function sendSpan(body: Record<string, unknown>): Promise<void> {
+    const promise = (async () => {
+        try {
+            const response = await fetch(getEndpointUrl(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: safeStringify(body),
+                signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+            })
+            if (!response.ok) console.error(`[llmflow] Failed to send span: ${response.status}`)
+        } catch (error) {
+            // Tracing must never break the application; only report when asked to.
+            if (process.env.LLMFLOW_VERBOSE)
+                console.error('[llmflow] Failed to send span:', (error as Error).message)
+        }
+    })().finally(() => {
+        inFlight.delete(promise)
+    })
+    inFlight.add(promise)
+    return promise
+}
+
+/** Waits for all in-flight span exports to finish. Useful in short-lived scripts and tests. */
+export async function flush(): Promise<void> {
+    while (inFlight.size > 0) {
+        await Promise.all(inFlight)
     }
 }
 
@@ -92,10 +127,11 @@ export async function span<T>(
     const fn = (typeof nameOrFn === 'function' ? nameOrFn : maybeFn)!
 
     const parent = getCurrentSpan()
+    const inheritParent = !options.traceId || options.traceId === parent?.traceId
     const context: SpanContext = {
         spanId: generateId(),
         traceId: options.traceId || parent?.traceId || generateId(),
-        parentId: parent?.spanId ?? null,
+        parentId: inheritParent ? (parent?.spanId ?? null) : null,
     }
     const startTime = Date.now()
     let output: unknown = null
@@ -123,7 +159,12 @@ export async function span<T>(
             status,
             error,
             input: options.input,
-            output: typeof output === 'object' ? output : { result: output },
+            output:
+                output === undefined || output === null
+                    ? null
+                    : typeof output === 'object'
+                      ? output
+                      : { result: output },
             attributes: options.attributes || {},
             tags: options.tags || [],
             service_name: options.serviceName || 'unknown_service',
@@ -172,16 +213,43 @@ export function traced(type: SpanType, name?: string): TracedDecorator {
     }) as TracedDecorator
 }
 
-type ChatCompletionsClient = {
-    chat: { completions: { create: (body: any, options?: any) => any } }
+type CreateMethod = (body: any, options?: any) => any
+
+type OpenAIRequestOptions = {
+    headers?: Headers | [string, string][] | Record<string, string | null | undefined>
+    [key: string]: unknown
 }
 
-/** Makes every `client.chat.completions.create` call send the current trace headers. */
-export function wrapOpenAI<C extends ChatCompletionsClient>(client: C): C {
-    const create = client.chat.completions.create.bind(client.chat.completions)
-    client.chat.completions.create = (
-        body: unknown,
-        options: { headers?: Record<string, string> } = {},
-    ) => create(body, { ...options, headers: { ...options.headers, ...currentTraceHeaders() } })
+type OpenAIClient = {
+    chat?: { completions?: { create: CreateMethod } }
+    responses?: { create: CreateMethod }
+}
+
+function mergeTraceHeaders(existing?: OpenAIRequestOptions['headers']) {
+    const init =
+        existing instanceof Headers || Array.isArray(existing)
+            ? existing
+            : existing
+              ? Object.entries(existing).filter(
+                    (entry): entry is [string, string] => entry[1] != null,
+                )
+              : undefined
+    const merged = new Headers(init)
+    for (const [key, value] of Object.entries(currentTraceHeaders())) {
+        if (value !== undefined) merged.set(key, value)
+    }
+    return existing instanceof Headers ? merged : Object.fromEntries(merged.entries())
+}
+
+function wrapCreate(target: { create: CreateMethod }) {
+    const create = target.create.bind(target)
+    target.create = (body: unknown, options: OpenAIRequestOptions = {}) =>
+        create(body, { ...options, headers: mergeTraceHeaders(options.headers) })
+}
+
+/** Makes `client.chat.completions.create` and `client.responses.create` calls send the current trace headers. */
+export function wrapOpenAI<C extends OpenAIClient>(client: C): C {
+    if (client.chat?.completions?.create) wrapCreate(client.chat.completions)
+    if (client.responses?.create) wrapCreate(client.responses)
     return client
 }

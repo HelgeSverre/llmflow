@@ -21,7 +21,7 @@ The image is built for `linux/amd64` and `linux/arm64`.
 | 1337 | Web dashboard & OTLP receiver |
 | 8080 | LLM proxy server              |
 
-Inside the container both listeners bind to `0.0.0.0` (`DASHBOARD_HOST` and `PROXY_HOST`), so publish them on host loopback as above. LLMFlow has no authentication: dropping the `127.0.0.1:` prefix exposes the proxy, and the provider keys behind it, to your network.
+Inside the container both listeners bind to `0.0.0.0` (`DASHBOARD_HOST` and `PROXY_HOST`), so publish them on host loopback as above. LLMFlow has no authentication: dropping the `127.0.0.1:` prefix exposes the dashboard (including stored traces, OTLP ingestion, and request replay using any configured provider keys) on port 1337 and the proxy on port 8080 to your network without authentication.
 
 ## Persistent Storage
 
@@ -60,7 +60,7 @@ A volume still mounted at `/root/.llmflow` is ignored: the server reads `DATA_DI
 | `DB_PATH`        | `$DATA_DIR/data.db`  | Override the SQLite file path               |
 | `MAX_SPANS`      | `10000`              | Span-retention cap (oldest traces pruned)   |
 
-Provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and so on) are read from the container environment; pass them with `-e` or `--env-file`.
+The proxy forwards each client's own API key; provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and so on) in the container environment are only used to replay captured requests from the dashboard (pass them with `-e` or `--env-file`).
 
 ## Supported Providers
 

@@ -37,7 +37,7 @@ test('a v0.4.1 database upgrades cleanly and keeps its data', () => {
 
     migrate(db)
 
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(tables(db)).not.toContain('stats_cache')
     // The span table was renamed in place (step 7).
     expect(tables(db)).toContain('spans')
@@ -69,13 +69,32 @@ test('a v0.4.1 database upgrades cleanly and keeps its data', () => {
         name: 'legacy.counter',
         value_int: 7,
     })
-    // The retention bookkeeping from migration 3 still matches the rows, and its triggers
-    // followed the table: a new span is counted.
-    expect(db.query('SELECT span_count FROM retention_counts').get()).toEqual({ span_count: 2 })
+    // The retention bookkeeping matches existing rows and triggers keep spans, logs and metrics updated.
+    expect(
+        db.query('SELECT span_count, log_count, metric_count FROM retention_counts').get(),
+    ).toEqual({
+        span_count: 2,
+        log_count: 1,
+        metric_count: 1,
+    })
     db.exec(
         "INSERT INTO spans(id, timestamp, trace_id) VALUES('span-new', 1750000000100, 'trace-new')",
     )
-    expect(db.query('SELECT span_count FROM retention_counts').get()).toEqual({ span_count: 3 })
+    db.exec("INSERT INTO logs(id, timestamp) VALUES('log-2', 1750000000200)")
+    db.exec("INSERT INTO metrics(id, timestamp, name) VALUES('metric-2', 1750000000300, 'm')")
+    expect(
+        db.query('SELECT span_count, log_count, metric_count FROM retention_counts').get(),
+    ).toEqual({
+        span_count: 3,
+        log_count: 2,
+        metric_count: 2,
+    })
+    db.exec("DELETE FROM logs WHERE id = 'log-2'")
+    db.exec("DELETE FROM metrics WHERE id = 'metric-2'")
+    expect(db.query('SELECT log_count, metric_count FROM retention_counts').get()).toEqual({
+        log_count: 1,
+        metric_count: 1,
+    })
     expect(
         db.query("SELECT span_count FROM trace_groups WHERE trace_id = 'trace-new'").get(),
     ).toEqual({ span_count: 1 })
@@ -89,11 +108,19 @@ test('a v0.4.1 database upgrades cleanly and keeps its data', () => {
             'idx_traces_timestamp',
             'idx_traces_session_id',
             'idx_trace_group',
+            'idx_spans_service_name',
+            'idx_spans_provider',
         ]),
     )
+    const metricIndexes = (
+        db
+            .query("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='metrics'")
+            .all() as { name: string }[]
+    ).map((row) => row.name)
+    expect(metricIndexes).toContain('idx_metrics_cumulative_sum')
 
     migrate(db)
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     db.close()
 })
 
@@ -113,6 +140,9 @@ test('an upgraded v0.4.1 database has the same schema as a new one', () => {
             )
             .all()
     expect(indexes(upgraded)).toEqual(indexes(fresh))
+    const triggers = (db: Database) =>
+        db.query("SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name").all()
+    expect(triggers(upgraded)).toEqual(triggers(fresh))
     upgraded.close()
     fresh.close()
 })

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 test('live arrivals obey combined model, status, date and body search filters', async ({
     page,

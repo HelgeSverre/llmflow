@@ -1,8 +1,10 @@
-import { expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'bun:test'
 import type { Log, Metric, Span } from '@llmflow/db'
 
-// export.ts reads LLMFLOW_OTLP_LEGACY_ATTRS on import; these tests expect the default (current names only).
+// export.ts imports isFailedSpan from @llmflow/db, so isolate DB_PATH in memory.
+process.env.DB_PATH = ':memory:'
 delete process.env.LLMFLOW_OTLP_LEGACY_ATTRS
+const db = await import('@llmflow/db')
 const {
     traceToOtlpSpan,
     logToOtlpRecord,
@@ -12,8 +14,13 @@ const {
     buildMetricsPayload,
     encodePayload,
     getConfig,
+    initExportHooks,
+    flushAll,
 } = await import('./export')
+const { fixedWidthId } = await import('./ids')
 const { messageType } = await import('./transport')
+
+afterAll(() => db.close())
 
 const trace = (fields: Partial<Span>): Span => ({
     id: 'test',
@@ -56,21 +63,52 @@ test('traceToOtlpSpan converts basic trace', () => {
     expect(span.attributes.length).toBeGreaterThan(0)
 })
 
-test('traceToOtlpSpan normalizes IDs to 32 and 16 hex chars without dashes', () => {
+test('traceToOtlpSpan normalizes IDs to 32 and 16 hex chars and hashes non-hex IDs deterministically', () => {
     const short = traceToOtlpSpan(trace({ id: 'short-id', trace_id: 'abc' }))
-    expect(short.traceId).toHaveLength(32)
-    expect(short.spanId).toHaveLength(16)
+    expect(short.traceId).toMatch(/^[0-9a-f]{32}$/)
+    expect(short.spanId).toMatch(/^[0-9a-f]{16}$/)
+    expect(short.traceId).toBe('00000000000000000000000000000abc')
     const uuid = traceToOtlpSpan(
         trace({
             id: 'abc12345-6789-0abc-def1-234567890abc',
             trace_id: 'trace123-4567-89ab-cdef-0123456789ab',
         }),
     )
-    expect(uuid.traceId.includes('-')).toBeFalsy()
-    expect(uuid.spanId.includes('-')).toBeFalsy()
+    expect(uuid.traceId).toMatch(/^[0-9a-f]{32}$/)
+    expect(uuid.spanId).toMatch(/^[0-9a-f]{16}$/)
+
+    // Non-hex custom SDK IDs hash deterministically and survive protobuf encoding intact.
+    const a1 = fixedWidthId('my-trace-1', 32)
+    const a2 = fixedWidthId('my-trace-1', 32)
+    const b = fixedWidthId('my-trace-2', 32)
+    expect(a1).toBe(a2)
+    expect(a1).not.toBe(b)
+    expect(a1).toMatch(/^[0-9a-f]{32}$/)
+
+    const payload = buildTracesPayload([trace({ id: 'my-span-1', trace_id: 'my-trace-1' })])
+    const { body } = encodePayload('traces', payload, 'http/protobuf')
+    const type = messageType('trace', 'Request')
+    const decoded = type.toObject(type.decode(body as Buffer), { bytes: String }) as any
+    const protoSpan = decoded.resourceSpans[0].scopeSpans[0].spans[0]
+    expect(Buffer.from(protoSpan.traceId, 'base64').toString('hex')).toBe(a1)
+    expect(Buffer.from(protoSpan.spanId, 'base64').toString('hex')).toBe(
+        fixedWidthId('my-span-1', 16),
+    )
 })
 
-test('traceToOtlpSpan emits current gen_ai attribute names only', () => {
+test('traceToOtlpSpan handles fractional timestamps and marks error-message spans as failed', () => {
+    const withFraction = traceToOtlpSpan(trace({ timestamp: 1700000000000.6, duration_ms: 1.4 }))
+    expect(withFraction.startTimeUnixNano).toBe('1700000000001000000')
+    expect(withFraction.status.code).toBe(1)
+
+    const errorWith200 = traceToOtlpSpan(trace({ status: 200, error: 'upstream reset' }))
+    expect(errorWith200.status).toEqual({ code: 2, message: 'upstream reset' })
+
+    const errorWithNullStatus = traceToOtlpSpan(trace({ status: null, error: 'boom' }))
+    expect(errorWithNullStatus.status).toEqual({ code: 2, message: 'boom' })
+})
+
+test('traceToOtlpSpan emits current gen_ai attribute names by default and reads legacy flag lazily', () => {
     const attrs = attributeMap(
         traceToOtlpSpan(
             trace({
@@ -89,6 +127,24 @@ test('traceToOtlpSpan emits current gen_ai attribute names only', () => {
     expect(attrs['gen_ai.usage.output_tokens']!.intValue).toBe('100')
     expect(attrs['gen_ai.system']).toBeUndefined()
     expect(attrs['gen_ai.usage.prompt_tokens']).toBeUndefined()
+
+    process.env.LLMFLOW_OTLP_LEGACY_ATTRS = '1'
+    try {
+        const legacyAttrs = attributeMap(
+            traceToOtlpSpan(
+                trace({
+                    provider: 'anthropic',
+                    prompt_tokens: 50,
+                    completion_tokens: 100,
+                }),
+            ).attributes,
+        )
+        expect(legacyAttrs['gen_ai.system']!.stringValue).toBe('anthropic')
+        expect(legacyAttrs['gen_ai.usage.prompt_tokens']!.intValue).toBe('50')
+        expect(legacyAttrs['gen_ai.usage.completion_tokens']!.intValue).toBe('100')
+    } finally {
+        delete process.env.LLMFLOW_OTLP_LEGACY_ATTRS
+    }
 })
 
 test('traceToOtlpSpan forwards session, conversation, agent and the span attributes', () => {
@@ -126,7 +182,7 @@ test('traceToOtlpSpan forwards session, conversation, agent and the span attribu
     expect(span.kind).toBe(1)
 })
 
-test('logToOtlpRecord converts basic log', () => {
+test('logToOtlpRecord converts basic log and deduplicates event.name', () => {
     const record = logToOtlpRecord(
         logEntry({
             severity_number: 9,
@@ -135,12 +191,15 @@ test('logToOtlpRecord converts basic log', () => {
             event_name: 'test.event',
             trace_id: 'trace-123',
             span_id: 'span-456',
+            attributes: { 'event.name': 'test.event', extra: 'ok' },
         }),
     )
     expect(record.timeUnixNano).toBe('1700000000000000000')
     expect(record.severityNumber).toBe(9)
     expect(record.severityText).toBe('INFO')
     expect(record.body?.stringValue).toBe('Test log message')
+    expect(record.attributes.filter((a) => a.key === 'event.name')).toHaveLength(1)
+    expect(attributeMap(record.attributes).extra!.stringValue).toBe('ok')
 })
 
 test('logToOtlpRecord exports attributes with integer, double and boolean types', () => {
@@ -159,7 +218,7 @@ test('logToOtlpRecord exports attributes with integer, double and boolean types'
     expect(attrs['cached']!.boolValue).toBe(true)
 })
 
-test('metricToOtlpMetric converts gauge, sum and histogram metrics', () => {
+test('metricToOtlpMetric converts gauge, sum and histogram metrics without invalid fields on histogram', () => {
     const gauge = metricToOtlpMetric(
         metric({
             name: 'llm.latency',
@@ -181,6 +240,8 @@ test('metricToOtlpMetric converts gauge, sum and histogram metrics', () => {
     const histogram = metricToOtlpMetric(
         metric({
             metric_type: 'histogram',
+            value_int: 100,
+            value_double: 5000,
             histogram_data: {
                 count: 100,
                 sum: 5000,
@@ -189,8 +250,11 @@ test('metricToOtlpMetric converts gauge, sum and histogram metrics', () => {
             },
         }),
     )
-    expect(histogram.histogram!.dataPoints[0]!.count).toBe(100)
-    expect(histogram.histogram!.dataPoints[0]!.sum).toBe(5000)
+    const dp = histogram.histogram!.dataPoints[0]!
+    expect(dp.count).toBe(100)
+    expect(dp.sum).toBe(5000)
+    expect('asInt' in dp).toBe(false)
+    expect('asDouble' in dp).toBe(false)
 })
 
 test('payload builders group records by resource and scope', () => {
@@ -256,11 +320,92 @@ test('JSON encoding is the default wire format', () => {
     expect(JSON.parse(body as string).resourceLogs).toHaveLength(1)
 })
 
-test('getConfig reports protocol and endpoints', () => {
-    const config = getConfig()
-    expect(config.protocol).toBe('http/json')
-    expect(config).toHaveProperty('enabled')
-    expect(config).toHaveProperty('endpoints')
-    expect(config).toHaveProperty('batchSize')
-    expect(config).toHaveProperty('flushIntervalMs')
+test('getConfig reads OTLP_EXPORT_* lazily', () => {
+    const before = getConfig()
+    expect(before.protocol).toBe('http/json')
+    expect(before.enabled).toBe(false)
+
+    process.env.OTLP_EXPORT_TRACES_ENDPOINT = 'http://127.0.0.1:4318/v1/traces'
+    process.env.OTLP_EXPORT_PROTOCOL = 'http/protobuf'
+    try {
+        const after = getConfig()
+        expect(after.enabled).toBe(true)
+        expect(after.hasTraces).toBe(true)
+        expect(after.protocol).toBe('http/protobuf')
+    } finally {
+        delete process.env.OTLP_EXPORT_TRACES_ENDPOINT
+        delete process.env.OTLP_EXPORT_PROTOCOL
+    }
+})
+
+test('exporter bounds in-flight concurrency and queue size under a slow collector', async () => {
+    let active = 0
+    let maxActive = 0
+    let exportedCount = 0
+    const releases: (() => void)[] = []
+
+    const collector = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch(req) {
+            active++
+            maxActive = Math.max(maxActive, active)
+            const payload = (await req.json()) as {
+                resourceSpans?: { scopeSpans: { spans: unknown[] }[] }[]
+            }
+            for (const rs of payload.resourceSpans || []) {
+                for (const ss of rs.scopeSpans) exportedCount += ss.spans.length
+            }
+            await new Promise<void>((resolve) => {
+                releases.push(resolve)
+            })
+            active--
+            return Response.json({})
+        },
+    })
+
+    const listeners: ((span: Span) => void)[] = []
+    const fakeDb = {
+        subscribeSpans(fn: (span: Span) => void) {
+            listeners.push(fn)
+            return () => {
+                const i = listeners.indexOf(fn)
+                if (i >= 0) listeners.splice(i, 1)
+            }
+        },
+        subscribeLogs: () => () => {},
+        subscribeMetrics: () => () => {},
+    }
+
+    process.env.OTLP_EXPORT_TRACES_ENDPOINT = new URL('/v1/traces', collector.url).href
+    process.env.OTLP_EXPORT_BATCH_SIZE = '2'
+    process.env.OTLP_EXPORT_FLUSH_INTERVAL_MS = '60000'
+    const stop = initExportHooks(fakeDb, { maxInFlight: 2, maxQueueSize: 4 })
+    try {
+        // Push 12 spans: 2 batches (4 spans) go in flight immediately, 4 remain queued, 4 dropped.
+        for (let i = 0; i < 12; i++) {
+            for (const fn of listeners) fn(trace({ id: `bound-${i}` }))
+        }
+        for (let attempt = 0; attempt < 50 && releases.length < 2; attempt++) await Bun.sleep(10)
+        expect(maxActive).toBeLessThanOrEqual(2)
+        expect(active).toBe(2)
+
+        const draining = flushAll()
+        // Release in-flight and queued batches as they arrive.
+        for (let round = 0; round < 50; round++) {
+            while (releases.length > 0) releases.shift()!()
+            await Bun.sleep(10)
+            if (exportedCount >= 8 && active === 0) break
+        }
+        await draining
+        expect(maxActive).toBe(2)
+        expect(exportedCount).toBe(8)
+    } finally {
+        while (releases.length > 0) releases.shift()!()
+        await stop()
+        collector.stop(true)
+        delete process.env.OTLP_EXPORT_TRACES_ENDPOINT
+        delete process.env.OTLP_EXPORT_BATCH_SIZE
+        delete process.env.OTLP_EXPORT_FLUSH_INTERVAL_MS
+    }
 })

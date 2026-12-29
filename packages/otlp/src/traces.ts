@@ -113,7 +113,7 @@ function extractAgentName(attrs: Attributes) {
  * gen_ai.system/gen_ai.provider.name (legacy/v1.36.0) → llm.request.type →
  * db.system (vector DBs) → span-name heuristics.
  */
-function determineSpanType(attrs: Attributes): string {
+function determineSpanType(attrs: Attributes, spanName = ''): string {
     // Highest priority: gen_ai.operation.name (current OTel spec)
     const operationName = attrs['gen_ai.operation.name'] as string | undefined
     if (operationName && GENAI_OPERATION_TO_SPAN_TYPE[operationName]) {
@@ -148,25 +148,43 @@ function determineSpanType(attrs: Attributes): string {
     }
 
     // Check span name patterns
-    const spanName = (attrs._spanName as string | undefined) || ''
-    if (spanName.includes('embed')) return 'embedding'
-    if (spanName.includes('retriev') || spanName.includes('search')) return 'retrieval'
-    if (spanName.includes('agent')) return 'agent'
-    if (spanName.includes('tool') || spanName.includes('function')) return 'tool'
-    if (spanName.includes('chain')) return 'chain'
+    const lowerName = spanName.toLowerCase()
+    if (lowerName.includes('embed')) return 'embedding'
+    if (lowerName.includes('retriev') || lowerName.includes('search')) return 'retrieval'
+    if (lowerName.includes('agent')) return 'agent'
+    if (lowerName.includes('tool') || lowerName.includes('function')) return 'tool'
+    if (lowerName.includes('chain')) return 'chain'
 
     return 'custom'
 }
 
 /**
- * Extract model name from attributes
+ * Extract model name from attributes. Prefer the model that actually served
+ * the response (matching CONTEXT.md and BaseProvider.responseModel).
  */
 function extractModel(attrs: Attributes) {
-    return (attrs['gen_ai.request.model'] ||
-        attrs['gen_ai.response.model'] ||
+    return (attrs['gen_ai.response.model'] ||
+        attrs['gen_ai.request.model'] ||
         attrs['llm.model'] ||
         attrs['model'] ||
         null) as string | null
+}
+
+function toOptionalTokenCount(value: unknown): number | null {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null
+    if (typeof value === 'string' && value.trim() !== '') {
+        const parsed = Number(value)
+        return Number.isFinite(parsed) ? parsed : null
+    }
+    return null
+}
+
+function firstTokenCount(...values: unknown[]): number {
+    for (const value of values) {
+        const count = toOptionalTokenCount(value)
+        if (count !== null) return count
+    }
+    return 0
 }
 
 /**
@@ -179,25 +197,26 @@ function extractModel(attrs: Attributes) {
  */
 function extractTokens(attrs: Attributes) {
     return {
-        prompt: (attrs['gen_ai.usage.input_tokens'] ??
-            attrs['gen_ai.usage.prompt_tokens'] ??
-            attrs['llm.usage.prompt_tokens'] ??
-            attrs['llm.token_count.prompt'] ??
-            0) as number,
-        completion: (attrs['gen_ai.usage.output_tokens'] ??
-            attrs['gen_ai.usage.completion_tokens'] ??
-            attrs['llm.usage.completion_tokens'] ??
-            attrs['llm.token_count.completion'] ??
-            0) as number,
-        total: (attrs['gen_ai.usage.total_tokens'] ??
-            attrs['llm.usage.total_tokens'] ??
-            attrs['llm.token_count.total'] ??
-            0) as number,
-        cacheCreationInput: (attrs['gen_ai.usage.cache_creation.input_tokens'] ?? null) as
-            | number
-            | null,
-        cacheReadInput: (attrs['gen_ai.usage.cache_read.input_tokens'] ?? null) as number | null,
-        reasoningOutput: (attrs['gen_ai.usage.reasoning.output_tokens'] ?? null) as number | null,
+        prompt: firstTokenCount(
+            attrs['gen_ai.usage.input_tokens'],
+            attrs['gen_ai.usage.prompt_tokens'],
+            attrs['llm.usage.prompt_tokens'],
+            attrs['llm.token_count.prompt'],
+        ),
+        completion: firstTokenCount(
+            attrs['gen_ai.usage.output_tokens'],
+            attrs['gen_ai.usage.completion_tokens'],
+            attrs['llm.usage.completion_tokens'],
+            attrs['llm.token_count.completion'],
+        ),
+        total: firstTokenCount(
+            attrs['gen_ai.usage.total_tokens'],
+            attrs['llm.usage.total_tokens'],
+            attrs['llm.token_count.total'],
+        ),
+        cacheCreationInput: toOptionalTokenCount(attrs['gen_ai.usage.cache_creation.input_tokens']),
+        cacheReadInput: toOptionalTokenCount(attrs['gen_ai.usage.cache_read.input_tokens']),
+        reasoningOutput: toOptionalTokenCount(attrs['gen_ai.usage.reasoning.output_tokens']),
     }
 }
 
@@ -291,13 +310,11 @@ function extractIO(attrs: Attributes, events: SpanEvent[] | undefined) {
  * Transform a single OTLP span to LLMFlow format
  */
 function transformSpan(span: Span, resourceAttrs: Attributes): db.Span {
-    const attrs: Attributes = {
-        ...extractAttributes(span.attributes),
-        _spanName: span.name,
-    }
-
-    const traceId = normalizeId(span.traceId)
     const spanId = normalizeId(span.spanId)
+    if (!spanId) throw new Error('Span is missing a valid spanId')
+
+    const attrs = extractAttributes(span.attributes)
+    const traceId = normalizeId(span.traceId)
     const parentId = normalizeId(span.parentSpanId)
 
     const startTimeMs = nanoToMs(span.startTimeUnixNano)
@@ -307,7 +324,7 @@ function transformSpan(span: Span, resourceAttrs: Attributes): db.Span {
             ? endTimeMs - startTimeMs
             : null
 
-    const spanType = determineSpanType(attrs)
+    const spanType = determineSpanType(attrs, span.name)
     const model = extractModel(attrs)
     const tokens = extractTokens(attrs)
     const { input, output } = extractIO(attrs, span.events)
@@ -352,7 +369,7 @@ function transformSpan(span: Span, resourceAttrs: Attributes): db.Span {
     }
 
     return {
-        id: spanId as string,
+        id: spanId,
         timestamp: startTimeMs ?? endTimeMs ?? Date.now(),
         duration_ms: durationMs,
         provider,
@@ -381,8 +398,8 @@ function transformSpan(span: Span, resourceAttrs: Attributes): db.Span {
         input,
         output,
         attributes: {
-            ...attrs,
             ...resourceAttrs,
+            ...attrs,
             ...extraAttrs,
             otel_span_kind: span.kind,
         },
@@ -423,13 +440,30 @@ function transformSpan(span: Span, resourceAttrs: Attributes): db.Span {
  */
 export function processOtlpTraces(body: TracesRequest): IngestResult {
     const results: IngestResult = { accepted: 0, rejected: 0, errors: [] }
+    const batch: db.Span[] = []
+
     for (const resourceSpan of body?.resourceSpans || []) {
         const resourceAttrs = extractAttributes(resourceSpan.resource?.attributes)
 
         for (const scopeSpan of resourceSpan.scopeSpans || []) {
             for (const span of scopeSpan.spans || []) {
                 try {
-                    const llmflowSpan = transformSpan(span, resourceAttrs)
+                    batch.push(transformSpan(span, resourceAttrs))
+                } catch (error) {
+                    results.rejected++
+                    results.errors.push((error as Error).message)
+                }
+            }
+        }
+    }
+
+    if (batch.length > 0) {
+        try {
+            db.insertSpans(batch)
+            results.accepted += batch.length
+        } catch {
+            for (const llmflowSpan of batch) {
+                try {
                     db.insertSpan(llmflowSpan)
                     results.accepted++
                 } catch (error) {

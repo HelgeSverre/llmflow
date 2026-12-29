@@ -121,13 +121,7 @@ export class CohereProvider extends BaseProvider {
             TIMEOUT: 'content_filter',
         }
 
-        const tokens = b.usage?.tokens || {}
-        const billedUnits = b.usage?.billed_units || {}
-        const normalizedUsage: TokenUsage = {
-            prompt_tokens: tokens.input_tokens || billedUnits.input_tokens || 0,
-            completion_tokens: tokens.output_tokens || billedUnits.output_tokens || 0,
-            total_tokens: (tokens.input_tokens || 0) + (tokens.output_tokens || 0),
-        }
+        const normalizedUsage = this.extractUsage(b)
 
         const model = (reqBody.model as string | undefined) || 'command'
         const normalized = {
@@ -170,10 +164,12 @@ export class CohereProvider extends BaseProvider {
         const rawUsage = (usage || {}) as { tokens?: CohereTokens; billed_units?: CohereTokens }
         const tokens = rawUsage.tokens || {}
         const billedUnits = rawUsage.billed_units || {}
+        const prompt = tokens.input_tokens || billedUnits.input_tokens || 0
+        const completion = tokens.output_tokens || billedUnits.output_tokens || 0
         return {
-            prompt_tokens: tokens.input_tokens || billedUnits.input_tokens || 0,
-            completion_tokens: tokens.output_tokens || billedUnits.output_tokens || 0,
-            total_tokens: (tokens.input_tokens || 0) + (tokens.output_tokens || 0),
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: prompt + completion,
         }
     }
 }

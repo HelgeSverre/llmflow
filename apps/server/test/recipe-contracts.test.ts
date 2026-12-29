@@ -16,19 +16,25 @@ test.skipIf(!Bun.which('just'))(
             })
             const recipes = (await new Response(list.stdout).text()).trim().split(/\s+/)
             expect(await list.exited).toBe(0)
-            for (const recipe of recipes) {
-                const child = Bun.spawn(['just', '--dry-run', recipe], {
-                    cwd: root,
-                    stdout: 'pipe',
-                    stderr: 'pipe',
-                })
-                const errors = await new Response(child.stderr).text()
-                expect({
-                    recipe,
-                    code: await child.exited,
-                    errors: errors.startsWith('error:') ? errors : '',
-                }).toMatchObject({ code: 0, errors: '' })
-            }
+            const results = await Promise.all(
+                recipes.map(async (recipe) => {
+                    const child = Bun.spawn(['just', '--dry-run', recipe], {
+                        cwd: root,
+                        stdout: 'pipe',
+                        stderr: 'pipe',
+                    })
+                    const [errors, code] = await Promise.all([
+                        new Response(child.stderr).text(),
+                        child.exited,
+                    ])
+                    return {
+                        recipe,
+                        code,
+                        errors: errors.startsWith('error:') ? errors : '',
+                    }
+                }),
+            )
+            for (const result of results) expect(result).toMatchObject({ code: 0, errors: '' })
             mkdirSync(path.join(directory, 'node_modules'))
             const database = path.join(directory, 'isolated.db')
             for (const suffix of ['', '-wal', '-shm']) writeFileSync(database + suffix, 'fixture')
@@ -66,14 +72,26 @@ test('Docker launcher retries only host-port collisions and reports published en
     try {
         writeFileSync(
             path.join(directory, 'docker'),
-            `#!/usr/bin/env bun
-import {appendFileSync} from 'node:fs'
-const args = process.argv.slice(2)
-appendFileSync(process.env.MOCK_CALLS, JSON.stringify({args, dashboard: process.env.DASHBOARD_PORT, proxy: process.env.PROXY_PORT})+'\\n')
-if (args.includes('up')) {
-    if (process.env.MOCK_FAILURE === 'daemon') { console.error('Cannot connect to Docker daemon'); process.exit(1) }
-    if (process.env.DASHBOARD_PORT !== '0') { console.error('Bind failed: port is already allocated'); process.exit(1) }
-} else if (args.includes('port')) console.log(args.at(-1) === '1337' ? '127.0.0.1:49100' : '127.0.0.1:49101')
+            `#!/bin/sh
+printf '%s\\t%s\\t%s\\n' "$*" "$DASHBOARD_PORT" "$PROXY_PORT" >> "$MOCK_CALLS"
+case " $* " in
+    *" up "*)
+        if [ "$MOCK_FAILURE" = "daemon" ]; then
+            echo "Cannot connect to Docker daemon" >&2
+            exit 1
+        fi
+        if [ "$DASHBOARD_PORT" != "0" ]; then
+            echo "Bind failed: port is already allocated" >&2
+            exit 1
+        fi
+        ;;
+    *" port "*)
+        case "$*" in
+            *" 1337") printf '0.0.0.0:49100\\n[::]:49100\\n' ;;
+            *) printf '[::]:49101\\n0.0.0.0:49101\\n' ;;
+        esac
+        ;;
+esac
 `,
             { mode: 0o755 },
         )
@@ -92,16 +110,23 @@ if (args.includes('up')) {
                 stdout: 'pipe',
                 stderr: 'pipe',
             })
-            const output = await new Response(child.stdout).text()
-            const errors = await new Response(child.stderr).text()
+            const [output, errors, code] = await Promise.all([
+                new Response(child.stdout).text(),
+                new Response(child.stderr).text(),
+                child.exited,
+            ])
             return {
-                code: await child.exited,
+                code,
                 output,
                 errors,
                 calls: readFileSync(calls, 'utf8')
                     .trim()
                     .split('\n')
-                    .map((line) => JSON.parse(line)),
+                    .filter(Boolean)
+                    .map((line) => {
+                        const [argsText = '', dashboard = '', proxy = ''] = line.split('\t')
+                        return { args: argsText.split(' '), dashboard, proxy }
+                    }),
             }
         }
         const success = await run('collision')
@@ -110,6 +135,7 @@ if (args.includes('up')) {
         expect(success.calls[1]).toMatchObject({ dashboard: '0', proxy: '0' })
         expect(success.output).toContain('http://127.0.0.1:49100')
         expect(success.output).toContain('http://127.0.0.1:49101')
+        expect(success.output).not.toContain('[::]')
         const failure = await run('daemon')
         expect(failure.code).toBe(1)
         expect(failure.calls).toHaveLength(1)

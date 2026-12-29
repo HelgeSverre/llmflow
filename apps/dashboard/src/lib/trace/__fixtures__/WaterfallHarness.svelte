@@ -4,10 +4,20 @@
 
   let spans = $state<SpanInput[]>([])
   let traceId = $state('a')
-  export function update(next: SpanInput[], id = 'a') {
+  let selectedId = $state<string | null>(null)
+  let onSelectCb = $state<((id: string | null) => void) | undefined>(undefined)
+
+  export function update(
+    next: SpanInput[],
+    id = 'a',
+    nextSelected?: string | null,
+    onSelect?: (id: string | null) => void,
+  ) {
     spans = next
     traceId = id
+    if (nextSelected !== undefined) selectedId = nextSelected
+    if (onSelect !== undefined) onSelectCb = onSelect
   }
 </script>
 
-<SpanWaterfall {spans} {traceId} />
+<SpanWaterfall {spans} {traceId} {selectedId} onSelect={onSelectCb} />

@@ -16,8 +16,7 @@
   {#each validTabs as tab}
     <button
       aria-current={tabState.current === tab ? 'page' : undefined}
-      class="tab"
-      class:active={tabState.current === tab}
+      class={['tab', { active: tabState.current === tab }]}
       data-testid="tab-{tab}"
       onclick={() => setTab(tab)}
     >

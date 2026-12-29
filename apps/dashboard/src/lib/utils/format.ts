@@ -49,3 +49,29 @@ export function formatTimestamp(value: number): string {
 export function plural(value: number, noun: string): string {
   return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`
 }
+
+export function formatLogBody(body: unknown, fallback = '-'): string {
+  if (body == null) return fallback
+  if (typeof body === 'string') {
+    return body === '' || body === 'null' ? fallback : body
+  }
+  return typeof body === 'object' ? JSON.stringify(body, null, 2) : String(body)
+}
+
+export function getDateRange(range: string): number | null {
+  if (!range) return null
+  const now = Date.now()
+  const hour = 60 * 60 * 1000
+  const day = 24 * hour
+
+  switch (range) {
+    case '1h':
+      return now - hour
+    case '24h':
+      return now - day
+    case '7d':
+      return now - 7 * day
+    default:
+      return null
+  }
+}

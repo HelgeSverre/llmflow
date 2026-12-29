@@ -60,12 +60,13 @@ export class GeminiProvider extends BaseProvider {
 
     override getTarget(req: ProviderRequest): ProviderTarget {
         const reqBody = (req.body || {}) as { model?: string; stream?: boolean }
-        const model = reqBody.model || 'gemini-2.0-flash'
+        const model =
+            typeof reqBody.model === 'string' && reqBody.model ? reqBody.model : 'gemini-2.0-flash'
         const isStreaming = reqBody.stream === true
 
         const action = isStreaming ? 'streamGenerateContent' : 'generateContent'
 
-        let path = `/${this.apiVersion}/models/${model}:${action}`
+        let path = `/${this.apiVersion}/models/${encodeURIComponent(model)}:${action}`
 
         const apiKey = this.extractApiKey(req.headers)
         if (apiKey) {
@@ -192,14 +193,8 @@ export class GeminiProvider extends BaseProvider {
                 'stop'
         }
 
-        const usage = b.usageMetadata || {}
-        const normalizedUsage: TokenUsage = {
-            prompt_tokens: usage.promptTokenCount || 0,
-            completion_tokens: usage.candidatesTokenCount || 0,
-            total_tokens: usage.totalTokenCount || 0,
-        }
-
-        const model = (reqBody.model as string | undefined) || 'gemini'
+        const normalizedUsage = this.extractUsage(b)
+        const model = this.responseModel(b, req) || 'gemini'
         const normalized = {
             id: `gemini-${Date.now()}`,
             object: 'chat.completion',
@@ -230,18 +225,23 @@ export class GeminiProvider extends BaseProvider {
             usageMetadata?: GeminiUsageMetadata
         }
         if (r.usage) {
+            const prompt = r.usage.prompt_tokens || r.usage.promptTokenCount || 0
+            const completion = r.usage.completion_tokens || r.usage.candidatesTokenCount || 0
             return {
-                prompt_tokens: r.usage.prompt_tokens || r.usage.promptTokenCount || 0,
-                completion_tokens: r.usage.completion_tokens || r.usage.candidatesTokenCount || 0,
-                total_tokens: r.usage.total_tokens || r.usage.totalTokenCount || 0,
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                total_tokens:
+                    r.usage.total_tokens || r.usage.totalTokenCount || prompt + completion,
             }
         }
 
         if (r.usageMetadata) {
+            const prompt = r.usageMetadata.promptTokenCount || 0
+            const completion = r.usageMetadata.candidatesTokenCount || 0
             return {
-                prompt_tokens: r.usageMetadata.promptTokenCount || 0,
-                completion_tokens: r.usageMetadata.candidatesTokenCount || 0,
-                total_tokens: r.usageMetadata.totalTokenCount || 0,
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                total_tokens: r.usageMetadata.totalTokenCount || prompt + completion,
             }
         }
 

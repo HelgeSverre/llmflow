@@ -1,5 +1,13 @@
 import { config } from '@llmflow/shared/config'
-import { apiKeyFrom, BaseProvider, type ProviderRequest, type ProviderTarget } from './base'
+import {
+    apiKeyFrom,
+    BaseProvider,
+    ProviderRequestError,
+    type ProviderRequest,
+    type ProviderTarget,
+} from './base'
+
+const AZURE_RESOURCE_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/i
 
 export interface AzureOpenAIProviderConfig {
     resource?: string
@@ -19,7 +27,7 @@ export interface AzureOpenAIProviderConfig {
  */
 export class AzureOpenAIProvider extends BaseProvider {
     resource: string | undefined
-    apiVersion: string
+    apiVersion: string | undefined
     deploymentMap: Record<string, string>
 
     override name = 'azure'
@@ -27,8 +35,8 @@ export class AzureOpenAIProvider extends BaseProvider {
 
     constructor(options: AzureOpenAIProviderConfig = {}) {
         super()
-        this.resource = options.resource || config.azureResource
-        this.apiVersion = options.apiVersion || config.azureApiVersion
+        this.resource = options.resource
+        this.apiVersion = options.apiVersion
         this.deploymentMap = options.deploymentMap || {}
     }
 
@@ -53,27 +61,30 @@ export class AzureOpenAIProvider extends BaseProvider {
      * Extract Azure resource name from headers or use configured default.
      */
     getResourceName(headers: Record<string, string | undefined> | undefined): string {
-        const headerResource =
-            headers?.['x-azure-resource'] || headers?.['x-llmflow-azure-resource']
-        if (headerResource) return headerResource
-
-        if (this.resource) return this.resource
-
-        return config.azureResource || 'azure-openai'
+        const resource =
+            headers?.['x-azure-resource'] ||
+            headers?.['x-llmflow-azure-resource'] ||
+            this.resource ||
+            config.azureResource ||
+            'azure-openai'
+        if (!AZURE_RESOURCE_PATTERN.test(resource))
+            throw new ProviderRequestError('Invalid Azure resource name')
+        return resource
     }
 
     override getTarget(req: ProviderRequest): ProviderTarget {
         const reqBody = (req.body || {}) as { model?: string }
-        const model = reqBody.model || 'gpt-4'
+        const model = typeof reqBody.model === 'string' && reqBody.model ? reqBody.model : 'gpt-4'
         const deployment = this.getDeploymentName(model)
         const resource = this.getResourceName(req.headers)
+        const apiVersion = this.apiVersion || config.azureApiVersion
 
         let endpoint = req.path
         if (endpoint.startsWith('/v1/')) {
             endpoint = endpoint.slice(3) // Remove /v1 prefix
         }
 
-        const path = `/openai/deployments/${deployment}${endpoint}?api-version=${this.apiVersion}`
+        const path = `/openai/deployments/${encodeURIComponent(deployment)}${endpoint}?api-version=${encodeURIComponent(apiVersion)}`
 
         return {
             hostname: `${resource}.openai.azure.com`,

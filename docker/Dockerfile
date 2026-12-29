@@ -4,7 +4,7 @@ ARG BUN_VERSION=1.4.2
 
 # The build output is plain JS, so build once on the host platform and only
 # assemble the runtime stage per target platform.
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS build
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-alpine AS build
 WORKDIR /app
 
 # Manifests first so source-only changes reuse the install layer.
@@ -19,12 +19,12 @@ COPY packages/pricing/package.json packages/pricing/
 COPY packages/providers/package.json packages/providers/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/shared/package.json packages/shared/
-RUN bun ci
+RUN --mount=type=cache,target=/root/.bun/install/cache bun ci --filter llmflow
 
 COPY . .
-RUN bun run build
+RUN bun run build && mkdir -m 0755 /tmp/llmflow-data
 
-FROM oven/bun:${BUN_VERSION} AS runtime
+FROM oven/bun:${BUN_VERSION}-alpine AS runtime
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG CREATED=
@@ -42,8 +42,9 @@ LABEL org.opencontainers.image.title="LLMFlow" \
 WORKDIR /home/bun/app
 COPY --from=build /app/apps/server/dist ./dist
 
+# Create the writable data directory without RUN so multi-arch builds need no QEMU emulation.
+COPY --from=build --chown=bun:bun /tmp/llmflow-data /home/bun/.llmflow
 # The base image creates user bun (uid/gid 1000) but does not switch to it.
-RUN mkdir -p /home/bun/.llmflow && chown bun:bun /home/bun/.llmflow
 USER bun
 
 ENV PROXY_PORT=8080 \
@@ -55,5 +56,5 @@ ENV PROXY_PORT=8080 \
 VOLUME ["/home/bun/.llmflow"]
 EXPOSE 8080 1337
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-    CMD bun -e "fetch('http://localhost:${DASHBOARD_PORT:-1337}/api/health').then(r => process.exit(r.ok ? 0 : 1))" || exit 1
+    CMD wget -qO /dev/null "http://127.0.0.1:${DASHBOARD_PORT:-1337}/api/health" || exit 1
 CMD ["bun", "--no-install", "dist/server.js"]

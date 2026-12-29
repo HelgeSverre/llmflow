@@ -7,6 +7,8 @@ import {
     GeminiProvider,
     CohereProvider,
     AzureOpenAIProvider,
+    HeliconeProvider,
+    ProviderRequestError,
 } from './index'
 import type { BaseProvider, ProviderRequest } from './base'
 
@@ -62,12 +64,18 @@ describe('Provider Resolution', () => {
         expect(cleanPath).toBe('/v1/chat/completions')
     })
 
-    test('header override takes precedence over path', () => {
+    test('header override takes precedence over path including openai', () => {
         const { provider } = registry.resolve({
             path: '/ollama/v1/chat/completions',
             headers: { 'x-llmflow-provider': 'groq' },
         })
         expect(provider.name).toBe('groq')
+
+        const forcedOpenAI = registry.resolve({
+            path: '/ollama/v1/chat/completions',
+            headers: { 'x-llmflow-provider': 'openai' },
+        })
+        expect(forcedOpenAI.provider.name).toBe('openai')
     })
 
     test('lists all registered providers', () => {
@@ -92,12 +100,20 @@ describe('OpenAI Provider', () => {
         expect(target.path).toBe('/v1/chat/completions')
     })
 
-    test('OpenAI transforms headers correctly', () => {
+    test('OpenAI transforms headers correctly and preserves org/project/beta headers', () => {
         const provider = new OpenAIProvider()
-        const headers = provider.transformRequestHeaders({ authorization: 'Bearer sk-test123' })
+        const headers = provider.transformRequestHeaders({
+            authorization: 'Bearer sk-test123',
+            'openai-organization': 'org-123',
+            'openai-project': 'proj-456',
+            'openai-beta': 'assistants=v2',
+        })
 
         expect(headers['Content-Type']).toBe('application/json')
         expect(headers['Authorization']).toBe('Bearer sk-test123')
+        expect(headers['openai-organization']).toBe('org-123')
+        expect(headers['openai-project']).toBe('proj-456')
+        expect(headers['openai-beta']).toBe('assistants=v2')
     })
 
     test('OpenAI detects Responses API path', () => {
@@ -207,6 +223,24 @@ describe('Ollama Provider', () => {
         expect(target.protocol).toBe('http')
     })
 
+    test('Ollama reads host and port dynamically from environment', () => {
+        const provider = new OllamaProvider()
+        const oldHost = process.env.OLLAMA_HOST
+        const oldPort = process.env.OLLAMA_PORT
+        try {
+            process.env.OLLAMA_HOST = '10.0.0.5'
+            process.env.OLLAMA_PORT = '11435'
+            const target = provider.getTarget(request({ path: '/v1/chat/completions' }))
+            expect(target.hostname).toBe('10.0.0.5')
+            expect(target.port).toBe(11435)
+        } finally {
+            if (oldHost === undefined) delete process.env.OLLAMA_HOST
+            else process.env.OLLAMA_HOST = oldHost
+            if (oldPort === undefined) delete process.env.OLLAMA_PORT
+            else process.env.OLLAMA_PORT = oldPort
+        }
+    })
+
     test('Ollama does not require authorization header', () => {
         const provider = new OllamaProvider()
         const headers = provider.transformRequestHeaders({})
@@ -259,6 +293,38 @@ describe('Anthropic Provider', () => {
         expect(transformed.messages[0].role).toBe('user')
         expect(transformed.messages[0].content).toBe('Hello')
         expect(transformed.max_tokens).toBe(4096)
+    })
+
+    test('Anthropic extracts text from array system content and handles invalid tool arguments', () => {
+        const provider = new AnthropicProvider()
+        const transformed = provider.transformRequestBody(
+            {
+                model: 'claude-3-haiku',
+                messages: [
+                    {
+                        role: 'system',
+                        content: [
+                            { type: 'text', text: 'First rule.' },
+                            { type: 'text', text: 'Second rule.' },
+                        ],
+                    },
+                    {
+                        role: 'assistant',
+                        content: '',
+                        tool_calls: [
+                            {
+                                id: 'call_1',
+                                function: { name: 'search', arguments: '{not-valid-json' },
+                            },
+                        ],
+                    },
+                ],
+            },
+            request(),
+        ) as Record<string, any>
+
+        expect(transformed.system).toBe('First rule.\nSecond rule.')
+        expect(transformed.messages[0].content[0].input).toEqual({ _raw: '{not-valid-json' })
     })
 
     test('Anthropic preserves max_tokens if provided', () => {
@@ -356,6 +422,36 @@ describe('Gemini Provider', () => {
         expect(target.hostname).toBe('generativelanguage.googleapis.com')
         expect(target.path).toContain('/v1beta/models/gemini-2.0-flash:generateContent')
         expect(target.path).toContain('key=test-key')
+    })
+
+    test('Gemini encodes model names in target path to prevent path/query injection', () => {
+        const provider = new GeminiProvider()
+        const target = provider.getTarget({
+            path: '/v1/chat/completions',
+            body: { model: '../../v1/evil?extra=1#frag' },
+            headers: { authorization: 'Bearer test-key' },
+        })
+        expect(target.path).toBe(
+            '/v1beta/models/..%2F..%2Fv1%2Fevil%3Fextra%3D1%23frag:generateContent?key=test-key',
+        )
+    })
+
+    test('Gemini normalizeResponse prefers modelVersion and totals tokens when totalTokenCount is omitted', () => {
+        const provider = new GeminiProvider()
+        const normalized = provider.normalizeResponse(
+            {
+                modelVersion: 'gemini-2.5-pro-001',
+                candidates: [{ content: { parts: [{ text: 'Hi' }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8 },
+            },
+            request({ body: { model: 'gemini-2.5-pro' } }),
+        )
+        expect(normalized.model).toBe('gemini-2.5-pro-001')
+        expect(normalized.usage).toEqual({
+            prompt_tokens: 12,
+            completion_tokens: 8,
+            total_tokens: 20,
+        })
     })
 
     test('Gemini uses streamGenerateContent for streaming requests', () => {
@@ -536,6 +632,27 @@ describe('Cohere Provider', () => {
         expect(normalized.usage!.completion_tokens).toBe(5)
     })
 
+    test('Cohere totals billed_units when tokens object is absent', () => {
+        const provider = new CohereProvider()
+        const response = {
+            id: 'resp-billed',
+            finish_reason: 'COMPLETE',
+            message: { content: 'Done' },
+            usage: { billed_units: { input_tokens: 14, output_tokens: 6 } },
+        }
+        expect(provider.extractUsage(response)).toEqual({
+            prompt_tokens: 14,
+            completion_tokens: 6,
+            total_tokens: 20,
+        })
+        const normalized = provider.normalizeResponse(response, request({ body: { model: 'cmd' } }))
+        expect(normalized.usage).toEqual({
+            prompt_tokens: 14,
+            completion_tokens: 6,
+            total_tokens: 20,
+        })
+    })
+
     test('Cohere parses streaming content-delta events', () => {
         const provider = new CohereProvider()
         const chunk = `data: {"type":"content-delta","index":0,"delta":{"message":{"content":[{"type":"text","text":"Hello"}]}}}
@@ -605,10 +722,49 @@ describe('Azure OpenAI Provider', () => {
         expect(headers['api-key']).toBe('direct-key')
     })
 
-    test('Azure allows resource override via header', () => {
+    test('Azure allows resource override via header and rejects invalid resource names', () => {
         const provider = new AzureOpenAIProvider({ resource: 'default-resource' })
         const resource = provider.getResourceName({ 'x-azure-resource': 'custom-resource' })
         expect(resource).toBe('custom-resource')
+
+        for (const bad of ['evil.com#', 'evil.com?', '../etc', 'a', '-leading', 'has space']) {
+            expect(() => provider.getResourceName({ 'x-azure-resource': bad })).toThrow(
+                ProviderRequestError,
+            )
+        }
+    })
+
+    test('Azure encodes deployment name and reads resource/apiVersion dynamically', () => {
+        const provider = new AzureOpenAIProvider()
+        const oldResource = process.env.AZURE_OPENAI_RESOURCE
+        const oldVersion = process.env.AZURE_OPENAI_API_VERSION
+        try {
+            process.env.AZURE_OPENAI_RESOURCE = 'dyn-resource'
+            process.env.AZURE_OPENAI_API_VERSION = '2025-01-01'
+            const target = provider.getTarget({
+                path: '/v1/chat/completions',
+                body: { model: '../weird/deployment?x=1' },
+                headers: {},
+            })
+            expect(target.hostname).toBe('dyn-resource.openai.azure.com')
+            expect(target.path).toBe(
+                '/openai/deployments/%2Fweird%2Fdeployment%3Fx%3D1/chat/completions?api-version=2025-01-01',
+            )
+        } finally {
+            if (oldResource === undefined) delete process.env.AZURE_OPENAI_RESOURCE
+            else process.env.AZURE_OPENAI_RESOURCE = oldResource
+            if (oldVersion === undefined) delete process.env.AZURE_OPENAI_API_VERSION
+            else process.env.AZURE_OPENAI_API_VERSION = oldVersion
+        }
+    })
+})
+
+describe('Helicone Provider', () => {
+    test('Helicone handles case-insensitive Bearer prefix and numeric port', () => {
+        const provider = new HeliconeProvider()
+        const headers = provider.transformRequestHeaders({ 'helicone-auth': 'bearer hk-lower' })
+        expect(headers['Helicone-Auth']).toBe('bearer hk-lower')
+        expect(typeof provider.passthroughTarget(request({ path: '/v1/chat' })).port).toBe('number')
     })
 })
 
@@ -650,7 +806,7 @@ describe('OpenAI-Compatible Provider', () => {
         expect(target.path).toBe('/api/v1/chat/completions')
     })
 
-    test('Perplexity provider has no v1 prefix', () => {
+    test('Perplexity provider strips v1 prefix', () => {
         const { provider } = registry.resolve({
             path: '/perplexity/v1/chat/completions',
             headers: {},
@@ -658,7 +814,7 @@ describe('OpenAI-Compatible Provider', () => {
         const target = provider.getTarget(request({ path: '/v1/chat/completions' }))
 
         expect(target.hostname).toBe('api.perplexity.ai')
-        expect(target.path).toBe('/v1/chat/completions')
+        expect(target.path).toBe('/chat/completions')
     })
 })
 

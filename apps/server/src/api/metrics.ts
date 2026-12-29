@@ -11,12 +11,21 @@ export const metricRoutes: Route[] = [
                 name: 'text',
                 service_name: 'text',
                 metric_type: 'text',
+                date_from: 'number',
+                date_to: 'number',
             })
+            if (!filters.ok) return filters.response
             if (url.searchParams.get('aggregation') === 'summary')
-                return Response.json({ summary: db.getMetricsSummary(filters) })
+                return Response.json({ summary: db.getMetricsSummary(filters.value) })
+            const paging = page(url)
+            if (!paging.ok) return paging.response
             return Response.json({
-                metrics: db.getMetrics({ ...page(url), filters }),
-                total: db.getMetricCount(filters),
+                metrics: db.getMetrics({
+                    limit: paging.limit,
+                    offset: paging.offset,
+                    filters: filters.value,
+                }),
+                total: db.getMetricCount(filters.value),
             })
         },
     ],

@@ -8,9 +8,11 @@ export const sessionRoutes: Route[] = [
         'GET',
         '/api/sessions',
         (_req, url) => {
+            const paging = page(url)
+            if (!paging.ok) return paging.response
             const q = url.searchParams.get('q') || ''
             return Response.json({
-                sessions: db.getSessions({ ...page(url), q }),
+                sessions: db.getSessions({ limit: paging.limit, offset: paging.offset, q }),
                 total: db.getSessionCount(q),
             })
         },

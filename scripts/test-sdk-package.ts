@@ -1,27 +1,13 @@
 // Packs llmflow-sdk, installs the tarball into a clean project and checks that Node can
 // import it, that it reports spans to LLMFlow, and that TypeScript resolves its types.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { installTarball, listTarball, packTarball, readTarballFile, run } from './pack-helpers'
 
 const root = path.resolve(import.meta.dir, '..')
 const packageRoot = path.join(root, 'packages/sdk')
 const directory = mkdtempSync(path.join(tmpdir(), 'llmflow-sdk-package-'))
-
-async function run(
-    args: string[],
-    cwd: string,
-    env: Record<string, string | undefined> = process.env,
-) {
-    const child = Bun.spawn(args, { cwd, env, stdout: 'pipe', stderr: 'pipe' })
-    const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-    ])
-    if (code !== 0) throw new Error(`${args.join(' ')} (${code}): ${stderr}${stdout}`)
-    return stdout
-}
 
 const received: { span_name?: string }[] = []
 const collector = Bun.serve({
@@ -35,27 +21,13 @@ const collector = Bun.serve({
 })
 
 try {
-    const tarball = path.join(
-        directory,
-        path.basename(
-            (await run(['bun', 'pm', 'pack', '--quiet', '--destination', directory], packageRoot))
-                .trim()
-                .split('\n')
-                .at(-1)!,
-        ),
-    )
-    const paths = (await run(['tar', '-tzf', tarball], directory))
-        .trim()
-        .split('\n')
-        .map((file) => file.replace(/^package\//, ''))
-        .sort()
+    const tarball = await packTarball(packageRoot, directory)
+    const paths = (await listTarball(tarball, directory)).sort()
     const expected = ['LICENSE', 'README.md', 'dist/index.d.ts', 'dist/index.js', 'package.json']
     if (JSON.stringify(paths) !== JSON.stringify(expected))
         throw new Error(`Unexpected SDK tarball contents: ${paths.join(', ')}`)
 
-    const manifest = JSON.parse(
-        await run(['tar', '-xzOf', tarball, 'package/package.json'], directory),
-    )
+    const manifest = JSON.parse(await readTarballFile(tarball, 'package/package.json', directory))
     const conditions = Object.keys(manifest.exports['.'])
     if (conditions.join() !== 'types,import,default')
         throw new Error(`SDK exports conditions must be types, import, default; got ${conditions}`)
@@ -63,9 +35,7 @@ try {
         throw new Error('Packed SDK manifest keeps a workspace:/catalog: specifier')
 
     const consumer = path.join(directory, 'consumer')
-    mkdirSync(consumer)
-    writeFileSync(path.join(consumer, 'package.json'), '{"private":true,"type":"module"}')
-    await run(['npm', 'install', '--ignore-scripts', '--offline', '--no-audit', tarball], consumer)
+    await installTarball(tarball, consumer, '{"private":true,"type":"module"}')
 
     writeFileSync(
         path.join(consumer, 'smoke.mjs'),

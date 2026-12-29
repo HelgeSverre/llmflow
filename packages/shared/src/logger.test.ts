@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { log } from './logger'
 
-function capture(method: 'log' | 'error', run: () => void) {
+function capture(method: 'log' | 'warn' | 'error', run: () => void) {
     const lines: string[] = []
     const spy = spyOn(console, method).mockImplementation((line: string) => {
         lines.push(line)
@@ -26,13 +26,15 @@ test('log.error writes the cause message and stack to stderr', () => {
     expect(lines[2]).toEndWith('Odd cause: string cause')
 })
 
-test('info and warn carry the [llmflow] prefix', () => {
-    const lines = capture('log', () => {
+test('info writes to log and warn writes to warn with the [llmflow] prefix', () => {
+    const infoLines = capture('log', () => {
         log.info('ready')
+    })
+    const warnLines = capture('warn', () => {
         log.warn('port busy')
     })
-    expect(lines[0]).toContain('[llmflow]')
-    expect(lines[0]).toEndWith('ready')
-    expect(lines[1]).toContain('[llmflow]')
-    expect(lines[1]).toEndWith('port busy')
+    expect(infoLines[0]).toContain('[llmflow]')
+    expect(infoLines[0]).toEndWith('ready')
+    expect(warnLines[0]).toContain('[llmflow]')
+    expect(warnLines[0]).toEndWith('port busy')
 })

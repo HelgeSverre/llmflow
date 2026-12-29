@@ -15,6 +15,16 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
         super({ name: 'openai', displayName: 'OpenAI', hostname: 'api.openai.com' })
     }
 
+    override transformRequestHeaders(
+        headers: Record<string, string | undefined>,
+    ): Record<string, string | undefined> {
+        const result = super.transformRequestHeaders(headers)
+        for (const name of ['openai-organization', 'openai-project', 'openai-beta']) {
+            if (headers[name]) result[name] = headers[name]
+        }
+        return result
+    }
+
     /** Check if this is a Responses API request */
     isResponsesAPI(req: ProviderRequest): boolean {
         return req.path.includes('/responses')

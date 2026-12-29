@@ -16,6 +16,7 @@ Instead of calling OpenAI directly, we configure the AI SDK to route requests th
 1. Start LLMFlow from the project root:
 
    ```bash
+   bun run build
    bun run start
    ```
 

@@ -203,7 +203,7 @@
             </div>
 
             <!-- Features row at bottom of hero -->
-            <div class="hero-features">
+            <div class="hero-features" id="features">
                 <div class="hero-feature">
                     <svg
                         class="hero-feature-icon"
@@ -422,8 +422,10 @@ client = OpenAI(base_url=<span class="s">"http://127.0.0.1:8080/v1"</span>)
                         </div>
                     </div>
                     <p class="note">
-                        Using a native SDK (Anthropic, OpenAI, Gemini)? Use
-                        <code>http://127.0.0.1:8080/passthrough/{anthropic,openai,gemini}</code>
+                        Using a native SDK (Anthropic, OpenAI, Gemini) or Helicone? Use
+                        <code
+                            >http://127.0.0.1:8080/passthrough/{anthropic,openai,gemini,helicone}</code
+                        >
                         to keep the provider's own API format.
                     </p>
                 </div>

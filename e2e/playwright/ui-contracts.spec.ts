@@ -1,9 +1,9 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, captureEvidence } from './fixtures'
 
 test('metric rows and cards display measured integers, decimals, histograms and zeros', async ({
     page,
     request,
-}, testInfo) => {
+}) => {
     const prefix = `ui-contract-${crypto.randomUUID()}`
     const time = String(BigInt(Date.now()) * 1000000n)
     const points = (value: (i: number) => Record<string, unknown>) =>
@@ -82,25 +82,28 @@ test('metric rows and cards display measured integers, decimals, histograms and 
             cards.filter({ hasText: prefix + '-' + suffix }).locator('.metric-card-value'),
         ).toHaveText(expected)
     }
-    await page.screenshot({ path: testInfo.outputPath('metrics-measured-values.png') })
+    await captureEvidence(page, 'metrics-measured-values.png')
 })
 
 test('keyboard shortcuts refresh the active tab and reach all seven tabs', async ({ page }) => {
-    const tabs = [
-        ['timeline', '/api/timeline?'],
-        ['traces', '/api/spans?'],
-        ['sessions', '/api/sessions?'],
-        ['logs', '/api/logs?'],
-        ['metrics', '/api/metrics?'],
-        ['models', '/api/models'],
-        ['analytics', '/api/analytics?'],
+    const tabs: Array<[string, string, string[]]> = [
+        ['timeline', '/api/timeline?', ['.timeline-item']],
+        ['traces', '/api/spans?', ['[data-testid="trace-row"]']],
+        ['sessions', '/api/sessions?', ['.sessions-table, .sessions-tab .empty-state']],
+        ['logs', '/api/logs?', ['[data-testid="log-row"]']],
+        ['metrics', '/api/metrics?', ['.metric-row', '.metric-card']],
+        ['models', '/api/models', ['.model-card']],
+        ['analytics', '/api/analytics?', ['[data-testid="daily-summary-table"] tbody tr']],
     ]
     await page.goto('/#timeline')
-    for (const [index, [tab, endpoint]] of tabs.entries()) {
+    await expect(page.locator('.timeline-item').first()).toBeVisible()
+    for (const [index, [tab, endpoint, readySelectors]] of tabs.entries()) {
         await page.keyboard.press(String(index + 1))
         await expect(page.getByTestId('tab-' + tab)).toHaveClass(/active/)
         // Wait for initial loading before checking the refresh trigger.
-        await page.waitForLoadState('networkidle')
+        for (const selector of readySelectors)
+            await expect(page.locator(selector).first()).toBeVisible()
+        await expect(page.locator('.tab-content.active [role="status"]')).toHaveCount(0)
         const refreshed = page.waitForResponse(
             (response) => response.url().includes(endpoint) && response.status() === 200,
         )

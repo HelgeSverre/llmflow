@@ -21,6 +21,7 @@ a way to check that spans arrived.
 3. Start LLMFlow from the project root:
 
    ```bash
+   bun run build
    bun run start
    ```
 
@@ -59,16 +60,16 @@ a way to check that spans arrived.
 
 ## Environment Variables
 
-| Variable                        | Description                    | Example                             |
-| ------------------------------- | ------------------------------ | ----------------------------------- |
-| `OTLP_EXPORT_ENDPOINT`          | Primary OTLP endpoint          | `http://localhost:4318/v1/traces`   |
-| `OTLP_EXPORT_TRACES_ENDPOINT`   | Traces-specific endpoint       | `http://jaeger:4318/v1/traces`      |
-| `OTLP_EXPORT_LOGS_ENDPOINT`     | Logs-specific endpoint         | `http://loki:3100/v1/logs`          |
-| `OTLP_EXPORT_METRICS_ENDPOINT`  | Metrics-specific endpoint      | `http://prometheus:9090/v1/metrics` |
-| `OTLP_EXPORT_HEADERS`           | Auth headers (comma-separated) | `Authorization=Bearer xxx`          |
-| `OTLP_EXPORT_PROTOCOL`          | `http/json` or `http/protobuf` | `http/protobuf` (Phoenix)           |
-| `OTLP_EXPORT_BATCH_SIZE`        | Batch size before flush        | `100`                               |
-| `OTLP_EXPORT_FLUSH_INTERVAL_MS` | Flush interval (ms)            | `5000`                              |
+| Variable                        | Description                                         | Example                             |
+| ------------------------------- | --------------------------------------------------- | ----------------------------------- |
+| `OTLP_EXPORT_ENDPOINT`          | Traces-only alias for `OTLP_EXPORT_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces`   |
+| `OTLP_EXPORT_TRACES_ENDPOINT`   | Traces-specific endpoint                            | `http://jaeger:4318/v1/traces`      |
+| `OTLP_EXPORT_LOGS_ENDPOINT`     | Logs-specific endpoint                              | `http://loki:3100/v1/logs`          |
+| `OTLP_EXPORT_METRICS_ENDPOINT`  | Metrics-specific endpoint                           | `http://prometheus:9090/v1/metrics` |
+| `OTLP_EXPORT_HEADERS`           | Auth headers (comma-separated)                      | `Authorization=Bearer xxx`          |
+| `OTLP_EXPORT_PROTOCOL`          | `http/json` or `http/protobuf`                      | `http/protobuf` (Phoenix)           |
+| `OTLP_EXPORT_BATCH_SIZE`        | Batch size before flush                             | `100`                               |
+| `OTLP_EXPORT_FLUSH_INTERVAL_MS` | Flush interval (ms)                                 | `5000`                              |
 
 ## Backend-Specific Notes
 

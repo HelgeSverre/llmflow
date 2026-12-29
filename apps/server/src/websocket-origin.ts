@@ -18,7 +18,7 @@ export function trustedWebSocketOrigin(
     if (!['http:', 'https:'].includes(origin.protocol) || origin.origin !== value) return false
     // A wildcard bind is reachable through loopback only; a specific bind also through its own host.
     const hosts = new Set([...LOOPBACK_HOSTS, clientHost(hostname)])
-    const allowed = new Set(Array.from(hosts, (host) => `http://${host}:${port}`))
+    const allowed = new Set(Array.from(hosts, (host) => new URL(`http://${host}:${port}`).origin))
     for (const entry of [...extraOrigins, ...config.wsAllowedOrigins]) {
         try {
             const configured = new URL(entry)

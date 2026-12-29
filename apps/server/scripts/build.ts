@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { cp, mkdir, rm } from 'node:fs/promises'
+import { cp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from '@llmflow/shared/config'
 
@@ -36,6 +36,7 @@ const result = await Bun.build({
     format: 'esm',
     // Linked, so Bun maps stack traces in bug reports back to the source files.
     sourcemap: 'linked',
+    minify: true,
     packages: 'bundle',
     // Static assets (dist/public) are located relative to the bundle; pricing is embedded.
     banner: 'const LLMFLOW_BUNDLE_DIR = import.meta.dir;',
@@ -44,7 +45,6 @@ if (!result.success) {
     console.error(result.logs)
     process.exit(1)
 }
-await mkdir(output, { recursive: true })
 await cp(path.join(workspace('@llmflow/dashboard'), 'dist'), path.join(output, 'public'), {
     recursive: true,
 })

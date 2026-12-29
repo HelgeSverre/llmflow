@@ -1,5 +1,5 @@
 // @ts-check
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 test.describe('Navigation & URL Hash Persistence', () => {
     test('default load shows Timeline tab', async ({ page }) => {
@@ -14,7 +14,7 @@ test.describe('Navigation & URL Hash Persistence', () => {
 
     test('clicking tabs updates hash and shows correct content', async ({ page }) => {
         await page.goto('/')
-        await page.waitForLoadState('networkidle')
+        await expect(page.locator('#timelineTab')).toHaveClass(/active/)
 
         // Click Traces tab
         await page.click('[data-testid="tab-traces"]')

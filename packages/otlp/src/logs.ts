@@ -1,25 +1,9 @@
 // OTLP/HTTP logs ingestion: AI CLI tools (Claude Code, Codex, Gemini CLI) emit their events as logs.
 import * as db from '@llmflow/db'
-import { extractAttributes, serviceName } from './attributes'
+import { extractAnyValue, extractAttributes, serviceName } from './attributes'
 import { normalizeId } from './ids'
 import { nanoToMs } from './timestamps'
-import type { AnyValue, Attributes, IngestResult, LogsRequest } from './types'
-
-// Unlike attribute values, log bodies keep integers as strings.
-function extractBody(body: AnyValue | undefined): unknown {
-    if (!body) return null
-    if (body.stringValue !== undefined) return body.stringValue
-    if (body.intValue !== undefined) return String(body.intValue)
-    if (body.doubleValue !== undefined) return body.doubleValue
-    if (body.boolValue !== undefined) return body.boolValue
-    if (body.arrayValue?.values) return body.arrayValue.values.map(extractBody)
-    if (body.kvlistValue?.values)
-        return Object.fromEntries(
-            body.kvlistValue.values.map(({ key, value }) => [key, extractBody(value)]),
-        )
-    if (body.bytesValue !== undefined) return body.bytesValue
-    return null
-}
+import type { Attributes, IngestResult, LogsRequest } from './types'
 
 function extractEventName(attrs: Attributes) {
     return (attrs['event.name'] ||
@@ -41,6 +25,8 @@ function severityText(severityNumber: number | undefined, provided: string | und
 
 export function processOtlpLogs(body: LogsRequest): IngestResult {
     const results: IngestResult = { accepted: 0, rejected: 0, errors: [] }
+    const batch: db.Log[] = []
+
     for (const resourceLog of body?.resourceLogs || []) {
         const resourceAttrs = extractAttributes(resourceLog.resource?.attributes)
         for (const scopeLog of resourceLog.scopeLogs || []) {
@@ -48,7 +34,7 @@ export function processOtlpLogs(body: LogsRequest): IngestResult {
             for (const record of scopeLog.logRecords || []) {
                 try {
                     const attrs = extractAttributes(record.attributes)
-                    db.insertLog({
+                    batch.push({
                         id: crypto.randomUUID(),
                         timestamp:
                             nanoToMs(record.timeUnixNano) ??
@@ -57,7 +43,7 @@ export function processOtlpLogs(body: LogsRequest): IngestResult {
                         observed_timestamp: nanoToMs(record.observedTimeUnixNano),
                         severity_number: record.severityNumber || null,
                         severity_text: severityText(record.severityNumber, record.severityText),
-                        body: extractBody(record.body),
+                        body: extractAnyValue(record.body, { intAsString: true }),
                         trace_id: normalizeId(record.traceId),
                         span_id: normalizeId(record.spanId),
                         event_name: extractEventName(attrs),
@@ -66,6 +52,22 @@ export function processOtlpLogs(body: LogsRequest): IngestResult {
                         attributes: attrs,
                         resource_attributes: resourceAttrs,
                     })
+                } catch (error) {
+                    results.rejected++
+                    results.errors.push((error as Error).message)
+                }
+            }
+        }
+    }
+
+    if (batch.length > 0) {
+        try {
+            db.insertLogs(batch)
+            results.accepted += batch.length
+        } catch {
+            for (const log of batch) {
+                try {
+                    db.insertLog(log)
                     results.accepted++
                 } catch (error) {
                     results.rejected++
@@ -74,5 +76,6 @@ export function processOtlpLogs(body: LogsRequest): IngestResult {
             }
         }
     }
+
     return results
 }

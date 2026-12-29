@@ -91,12 +91,40 @@ describe('TraceViewport', () => {
 
   it('treats orphan spans (parent_id pointing to nothing) as roots', () => {
     const orphans: SpanInput[] = [
-      { id: 'a', parent_id: 'missing-parent', name: 'a', start_time: 0, duration_ms: 10 },
       { id: 'b', parent_id: undefined, name: 'b', start_time: 20, duration_ms: 10 },
+      { id: 'a', parent_id: 'missing-parent', name: 'a', start_time: 0, duration_ms: 10 },
     ]
     const v = new TraceViewport(orphans)
-    expect(v.rows.map((r) => r.id).sort()).toEqual(['a', 'b'])
+    expect(v.rows.map((r) => r.id)).toEqual(['a', 'b'])
     expect(v.rows.every((r) => r.depth === 0)).toBe(true)
+  })
+
+  it('promotes cyclic spans to roots without dropping spans or recursing infinitely', () => {
+    const cyclic: SpanInput[] = [
+      { id: 'self', parent_id: 'self', name: 'self', start_time: 5, duration_ms: 5 },
+      { id: 'b', parent_id: 'a', name: 'b', start_time: 20, duration_ms: 10 },
+      { id: 'a', parent_id: 'b', name: 'a', start_time: 10, duration_ms: 25 },
+      { id: 'leaf', parent_id: 'b', name: 'leaf', start_time: 25, duration_ms: 2 },
+    ]
+    const v = new TraceViewport(cyclic)
+    expect(v.rows.map((r) => [r.id, r.depth])).toEqual([
+      ['self', 0],
+      ['a', 0],
+      ['b', 1],
+      ['leaf', 2],
+    ])
+  })
+
+  it('handles very large span counts without stack overflow when computing bounds', () => {
+    const many: SpanInput[] = Array.from({ length: 150_000 }, (_, i) => ({
+      id: `s-${i}`,
+      name: `span-${i}`,
+      start_time: 1000 + i,
+      duration_ms: 5,
+    }))
+    const v = new TraceViewport(many)
+    expect(v.rootStart).toBe(1000)
+    expect(v.totalDuration).toBe(150_004)
   })
 })
 

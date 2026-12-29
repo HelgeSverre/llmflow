@@ -1,9 +1,9 @@
-// Regenerates packages/pricing/pricing.fallback.json from LiteLLM, keeping only the
-// chat-capable models of the providers LLMFlow proxies and the two fields calculateCost reads.
+// Regenerates packages/pricing/pricing.fallback.json from LiteLLM, keeping the supported
+// models of the providers LLMFlow proxies and the two fields calculateCost reads.
 import path from 'node:path'
+import { config } from '@llmflow/shared/config'
 
-const SOURCE =
-    'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
+const SOURCE = config.pricingUrl
 const PROVIDERS = new Set([
     'openai',
     'anthropic',
@@ -16,7 +16,7 @@ const PROVIDERS = new Set([
     'cohere',
     'cohere_chat',
 ])
-const MODES = new Set(['chat', 'responses', 'completion'])
+const MODES = new Set(['chat', 'responses', 'completion', 'embedding'])
 
 type Entry = {
     litellm_provider?: string
@@ -30,11 +30,15 @@ if (!response.ok) throw new Error(`LiteLLM pricing fetch failed: HTTP ${response
 const upstream = (await response.json()) as Record<string, Entry>
 
 const models: Record<string, { input_cost_per_token: number; output_cost_per_token?: number }> = {}
+const seenLower = new Set<string>()
 for (const key of Object.keys(upstream).sort()) {
     const entry = upstream[key]
     if (typeof entry !== 'object' || entry === null) continue
     if (!PROVIDERS.has(entry.litellm_provider ?? '') || !MODES.has(entry.mode ?? '')) continue
     if (typeof entry.input_cost_per_token !== 'number') continue
+    const lower = key.toLowerCase()
+    if (seenLower.has(lower)) continue
+    seenLower.add(lower)
     models[key] = {
         input_cost_per_token: entry.input_cost_per_token,
         ...(typeof entry.output_cost_per_token === 'number'

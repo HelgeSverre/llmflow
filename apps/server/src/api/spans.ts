@@ -1,10 +1,14 @@
 // Spans: list, detail, the tree of the trace a span belongs to, replay, and creation (SDK).
 import * as db from '@llmflow/db'
 import { parseTraceRow } from '@llmflow/db'
+import { calculateCost } from '@llmflow/pricing'
+import { readBoundedBody } from '@llmflow/shared/body'
 import { DEFAULT_SERVICE_NAME } from '@llmflow/shared/config'
 import { log } from '@llmflow/shared/logger'
 import { replayTrace, replayUnavailableReason } from '../replay'
-import { notFound, page, queryFilters, type Route } from './router'
+import { badRequest, notFound, page, queryFilters, type Route } from './router'
+
+const MAX_SPAN_BODY = 4 * 1024 * 1024
 
 type Row = Record<string, unknown>
 type TreeSpan = Row & { children: TreeSpan[] }
@@ -58,20 +62,40 @@ function traceTree(id: string) {
         children: [],
     }))
     const byId = new Map(parsed.map((span) => [span.id as string, span]))
+    const attachedParent = new Map<string, string>()
     const roots: TreeSpan[] = []
+
+    const createsCycle = (spanId: string, parentId: string): boolean => {
+        let current: string | undefined = parentId
+        const seen = new Set<string>([spanId])
+        while (current) {
+            if (seen.has(current)) return true
+            seen.add(current)
+            current = attachedParent.get(current)
+        }
+        return false
+    }
+
     for (const span of parsed) {
-        const parent = span.parent_id ? byId.get(span.parent_id as string) : undefined
-        if (parent) parent.children.push(span)
-        else roots.push(span)
+        const spanId = span.id as string
+        const parentId = span.parent_id as string | null | undefined
+        const parent = parentId ? byId.get(parentId) : undefined
+        if (parent && !createsCycle(spanId, parentId!)) {
+            parent.children.push(span)
+            attachedParent.set(spanId, parentId!)
+        } else {
+            roots.push(span)
+        }
     }
 
     const missingParents = spans
         .filter((span) => span.parent_id && !byId.has(span.parent_id as string))
         .map((span) => span.parent_id)
-    const start = Math.min(...spans.map((s) => s.timestamp as number))
-    const end = spans.every((s) => s.duration_ms != null)
-        ? Math.max(...spans.map((s) => (s.timestamp as number) + (s.duration_ms as number)))
-        : null
+    const start = spans.length ? Math.min(...spans.map((s) => s.timestamp as number)) : null
+    const end =
+        spans.length && spans.every((s) => s.duration_ms != null)
+            ? Math.max(...spans.map((s) => (s.timestamp as number) + (s.duration_ms as number)))
+            : null
     return Response.json({
         trace: {
             trace_id: traceId,
@@ -79,7 +103,7 @@ function traceTree(id: string) {
             missing_parent_ids: missingParents,
             start_time: start,
             end_time: end,
-            duration_ms: end == null ? null : end - start,
+            duration_ms: start == null || end == null ? null : end - start,
             total_cost: spans.reduce((sum, s) => sum + ((s.estimated_cost as number) || 0), 0),
             total_tokens: spans.reduce((sum, s) => sum + ((s.total_tokens as number) || 0), 0),
             span_count: spans.length,
@@ -89,47 +113,76 @@ function traceTree(id: string) {
 }
 
 async function createSpan(req: Request) {
-    const body = (await req.json()) as Row
+    const raw = await readBoundedBody(req.body, MAX_SPAN_BODY)
+    if (raw === null) return Response.json({ error: 'Request body exceeds 4 MiB' }, { status: 413 })
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(raw.toString('utf8'))
+    } catch {
+        return badRequest('Request body must be valid JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return badRequest('Request body must be a JSON object')
+    const body = parsed as Row
     const id = (body.id as string) || crypto.randomUUID()
     const startTime = (body.start_time as number) || Date.now()
     const duration =
         (body.duration_ms as number | undefined) ??
         (body.end_time ? (body.end_time as number) - startTime : null)
     const traceId = (body.trace_id as string) || id
+    const model = (body.model as string) || undefined
     const promptTokens = (body.prompt_tokens as number) || 0
     const completionTokens = (body.completion_tokens as number) || 0
-    db.insertSpan({
-        id,
-        timestamp: startTime,
-        duration_ms: duration ?? undefined,
-        provider: (body.provider as string) || undefined,
-        model: (body.model as string) || undefined,
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: (body.total_tokens as number) || promptTokens + completionTokens,
-        estimated_cost: (body.estimated_cost as number) || 0,
-        status: (body.status as number) || 200,
-        error: (body.error as string) || undefined,
-        request_method: undefined,
-        request_path: undefined,
-        request_headers: {},
-        request_body: {},
-        response_status: (body.status as number) || 200,
-        response_headers: {},
-        response_body: {},
-        tags: (body.tags as string[]) || [],
-        trace_id: traceId,
-        parent_id: (body.parent_id as string) || undefined,
-        span_type: (body.span_type as string) || 'custom',
-        span_name: (body.span_name as string) || (body.span_type as string) || 'span',
-        input: body.input,
-        output: body.output,
-        attributes: (body.attributes as Record<string, unknown>) || {},
-        service_name: (body.service_name as string) || DEFAULT_SERVICE_NAME,
-        session_id: (body.session_id as string) || undefined,
-        conversation_id: (body.conversation_id as string) || undefined,
-        agent_name: (body.agent_name as string) || undefined,
-    })
+    const estimatedCost =
+        typeof body.estimated_cost === 'number' && Number.isFinite(body.estimated_cost)
+            ? body.estimated_cost
+            : body.estimated_cost == null && model && (promptTokens || completionTokens)
+              ? calculateCost(model, promptTokens, completionTokens)
+              : 0
+    try {
+        db.insertSpan({
+            id,
+            timestamp: startTime,
+            duration_ms: duration ?? undefined,
+            provider: (body.provider as string) || undefined,
+            model,
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            total_tokens: (body.total_tokens as number) || promptTokens + completionTokens,
+            estimated_cost: estimatedCost,
+            status: (body.status as number) || 200,
+            error: (body.error as string) || undefined,
+            request_method: undefined,
+            request_path: undefined,
+            request_headers: {},
+            request_body: {},
+            response_status: (body.status as number) || 200,
+            response_headers: {},
+            response_body: {},
+            tags: (body.tags as string[]) || [],
+            trace_id: traceId,
+            parent_id: (body.parent_id as string) || undefined,
+            span_type: (body.span_type as string) || 'custom',
+            span_name: (body.span_name as string) || (body.span_type as string) || 'span',
+            input: body.input,
+            output: body.output,
+            attributes: (body.attributes as Record<string, unknown>) || {},
+            service_name: (body.service_name as string) || DEFAULT_SERVICE_NAME,
+            session_id: (body.session_id as string) || undefined,
+            conversation_id: (body.conversation_id as string) || undefined,
+            agent_name: (body.agent_name as string) || undefined,
+        })
+    } catch (error) {
+        const err = error as Error & { code?: string }
+        if (
+            err.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
+            err.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+            err.message.includes('UNIQUE constraint failed')
+        )
+            return Response.json({ error: `Span with id '${id}' already exists` }, { status: 409 })
+        log.error('Failed to insert span', err)
+        return Response.json({ error: err.message }, { status: 500 })
+    }
     return Response.json({ id, trace_id: traceId }, { status: 201 })
 }
 
@@ -150,7 +203,16 @@ export const spanRoutes: Route[] = [
                 session_id: 'text',
                 conversation_id: 'text',
             })
-            return Response.json(db.getSpans({ ...page(url), filters }))
+            if (!filters.ok) return filters.response
+            const paging = page(url)
+            if (!paging.ok) return paging.response
+            return Response.json(
+                db.getSpans({
+                    limit: paging.limit,
+                    offset: paging.offset,
+                    filters: filters.value,
+                }),
+            )
         },
     ],
     [

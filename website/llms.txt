@@ -22,7 +22,7 @@ bun run start
 
 For development, run `bun run dev` after installation. The dashboard Vite server proxies API/WebSocket requests to the Bun server.
 
-Dashboard and OTLP default to http://127.0.0.1:1337. Proxy defaults to http://127.0.0.1:8080. Occupied configured ports fail startup; there is no automatic fallback port. `DASHBOARD_PORT` and `PROXY_PORT` override these ports. Set the SDK's `LLMFLOW_URL` when changing the dashboard endpoint.
+Dashboard and OTLP default to http://127.0.0.1:1337. Proxy defaults to http://127.0.0.1:8080. `bun run start` and `npx llmflow` fail on occupied configured ports (set a port to `0` to pick a free port), whereas `bun run dev` automatically falls back to a free port. `DASHBOARD_PORT` and `PROXY_PORT` override these ports. Set the SDK's `LLMFLOW_URL` when changing the dashboard endpoint.
 
 ## Integrations
 
@@ -30,11 +30,12 @@ Dashboard and OTLP default to http://127.0.0.1:1337. Proxy defaults to http://12
 - Native Anthropic base URL: http://127.0.0.1:8080/passthrough/anthropic
 - Native OpenAI base URL: http://127.0.0.1:8080/passthrough/openai
 - Native Gemini base URL: http://127.0.0.1:8080/passthrough/gemini
+- Helicone passthrough base URL: http://127.0.0.1:8080/passthrough/helicone
 - OTLP/HTTP JSON or protobuf: POST http://127.0.0.1:1337/v1/traces, /v1/logs and /v1/metrics; gzip is supported. The receiver does not implement OTLP/gRPC.
 - JavaScript SDK: `llmflow-sdk`, with TypeScript declarations; defaults to http://127.0.0.1:1337.
 - Trace spans with session.id can be grouped in Sessions. Timeline displays traces and logs; Metrics has a separate tab.
 
-Provider credentials must be supplied through the client or the supported provider environment variables. The tool is intended for local development; it has no built-in authentication. SQLite stores captured data locally.
+Clients send their own provider API keys through the proxy; provider API keys set in LLMFlow's environment are used only for dashboard replay. The tool is intended for local development; it has no built-in authentication. SQLite stores captured data locally.
 
 ## Current documentation
 
@@ -48,9 +49,9 @@ Provider credentials must be supplied through the client or the supported provid
 - apps/server/src/proxy.ts: provider request forwarding and capture.
 - packages/db/src/index.ts: SQLite schema, persistence and queries.
 - packages/providers/src/: TypeScript/ESM provider adapters and StreamSession.
-- packages/otlp/src/: CommonJS ingestion, HTTP transport decoding and upstream export.
-- packages/pricing/src/: LiteLLM pricing with a bundled fallback.
-- packages/sdk/: JavaScript tracing SDK and declarations.
+- packages/otlp/src/: TypeScript/ESM OTLP ingestion, HTTP transport decoding and upstream export.
+- packages/pricing/src/: LiteLLM pricing with bundled offline pricing.
+- packages/sdk/: TypeScript/ESM tracing SDK built into packages/sdk/dist/.
 - apps/dashboard/src/: Svelte 5 UI, stores and trace viewer.
-- dist/: generated server bundle, public/ dashboard assets, and runtime data.
-- bin/llmflow.js: Node launcher; dist/server.js is the bundled Bun server in npm distributions.
+- apps/server/dist/: generated server bundle (with bundled pricing embedded in server.js) and public/ dashboard assets.
+- apps/server/bin/llmflow.js: Node launcher; apps/server/dist/server.js is the bundled Bun server in npm distributions.

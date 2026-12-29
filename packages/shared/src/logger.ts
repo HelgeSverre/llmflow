@@ -21,7 +21,7 @@ export const log = {
     },
 
     warn(message: string) {
-        console.log(`${yellow}[llmflow]${reset} ${message}`)
+        console.warn(`${yellow}[llmflow]${reset} ${message}`)
     },
 
     error(message: string, cause?: unknown) {
@@ -32,5 +32,3 @@ export const log = {
         if (config.verbose) console.log(`${dim}${timestamp()} ${message}${reset}`)
     },
 }
-
-export default log

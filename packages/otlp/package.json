@@ -19,6 +19,6 @@
     "@llmflow/db": "workspace:*",
     "@llmflow/pricing": "workspace:*",
     "@llmflow/shared": "workspace:*",
-    "protobufjs": "^8.8.0"
+    "protobufjs": "^8.8.1"
   }
 }

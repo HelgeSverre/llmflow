@@ -1,5 +1,6 @@
 // Forwards stored traces, logs and metrics to another OTLP/HTTP backend
 // (Jaeger, Phoenix/Arize, Langfuse, Opik, Grafana Tempo, ...), batched per signal.
+import { isFailedSpan, type Log, type Metric, type Span } from '@llmflow/db'
 import type * as Db from '@llmflow/db'
 import { config } from '@llmflow/shared/config'
 import { log } from '@llmflow/shared/logger'
@@ -10,20 +11,11 @@ import type { AnyValue, KeyValue } from './types'
 type Kind = 'traces' | 'logs' | 'metrics'
 type Protocol = 'http/json' | 'http/protobuf'
 
-// OTLP_EXPORT_ENDPOINT is an alias for the traces endpoint only; logs and metrics
-// are exported only when their own endpoint is set.
-const EXPORT = config.otlpExport
-const ENDPOINTS: Record<Kind, string | undefined> = EXPORT.endpoints
+const KINDS: readonly Kind[] = ['traces', 'logs', 'metrics']
 const SIGNALS: Record<Kind, Signal> = { traces: 'trace', logs: 'logs', metrics: 'metrics' }
-const HEADERS = parseHeaders(EXPORT.headers)
-const ENABLED = EXPORT.enabled
-const PROTOCOL = parseProtocol(EXPORT.protocol)
-const BATCH_SIZE = EXPORT.batchSize
-const FLUSH_INTERVAL_MS = EXPORT.flushIntervalMs
 const TIMEOUT_MS = 10_000
-
-// Also emit the deprecated v1.36.0 GenAI names for collectors built against the old spec.
-const EMIT_LEGACY_GENAI_ATTRS = EXPORT.legacyAttributes
+export const MAX_IN_FLIGHT = 4
+export const MAX_QUEUE_SIZE = 10_000
 
 // Inverse of GENAI_OPERATION_TO_SPAN_TYPE in traces.ts (lossy: several operations map to 'llm').
 const SPAN_TYPE_TO_GENAI_OPERATION: Record<string, string> = {
@@ -38,6 +30,7 @@ const SPAN_TYPE_TO_GENAI_OPERATION: Record<string, string> = {
 // Bookkeeping keys ingestion adds to a span's attributes; not part of the original span.
 const INTERNAL_ATTRIBUTES = new Set(['_spanName', 'otel_span_kind'])
 const SPAN_KIND_CLIENT = 3
+const warnedProtocols = new Set<string>()
 
 function parseHeaders(value: string) {
     const headers: Record<string, string> = {}
@@ -51,8 +44,46 @@ function parseHeaders(value: string) {
 function parseProtocol(value: string | undefined): Protocol {
     if (!value || value === 'http/json') return 'http/json'
     if (value === 'http/protobuf') return 'http/protobuf'
-    log.warn(`Unknown OTLP_EXPORT_PROTOCOL "${value}"; using http/json`)
+    if (!warnedProtocols.has(value)) {
+        warnedProtocols.add(value)
+        log.warn(`Unknown OTLP_EXPORT_PROTOCOL "${value}"; using http/json`)
+    }
     return 'http/json'
+}
+
+interface ResolvedExportConfig {
+    enabled: boolean
+    endpoints: Record<Kind, string | undefined>
+    headers: Record<string, string>
+    protocol: Protocol
+    batchSize: number
+    flushIntervalMs: number
+    legacyAttributes: boolean
+    maxInFlight: number
+    maxQueueSize: number
+}
+
+export interface ExportHookOptions {
+    maxInFlight?: number
+    maxQueueSize?: number
+}
+
+// OTLP_EXPORT_ENDPOINT is an alias for the traces endpoint only; logs and metrics
+// are exported only when their own endpoint is set.
+function readExportConfig(options: ExportHookOptions = {}): ResolvedExportConfig {
+    const raw = config.otlpExport
+    const batchSize = Math.max(1, raw.batchSize)
+    return {
+        enabled: raw.enabled,
+        endpoints: raw.endpoints,
+        headers: parseHeaders(raw.headers),
+        protocol: parseProtocol(raw.protocol),
+        batchSize,
+        flushIntervalMs: Math.max(1, raw.flushIntervalMs),
+        legacyAttributes: raw.legacyAttributes,
+        maxInFlight: Math.max(1, options.maxInFlight ?? MAX_IN_FLIGHT),
+        maxQueueSize: Math.max(batchSize, options.maxQueueSize ?? MAX_QUEUE_SIZE),
+    }
 }
 
 function anyValue(value: unknown): AnyValue {
@@ -72,8 +103,8 @@ function keyValues(values: Record<string, unknown> | null | undefined): KeyValue
 
 const nanos = (ms: number) => (BigInt(Math.round(ms)) * 1_000_000n).toString()
 
-export function traceToOtlpSpan(trace: Db.Span) {
-    const start = BigInt(trace.timestamp) * 1_000_000n
+export function traceToOtlpSpan(trace: Span) {
+    const start = BigInt(Math.round(trace.timestamp)) * 1_000_000n
     const end = start + BigInt(Math.round((trace.duration_ms || 0) * 1_000_000))
     const spanType = trace.span_type || 'llm'
     const attributes: KeyValue[] = [
@@ -92,7 +123,8 @@ export function traceToOtlpSpan(trace: Db.Span) {
         { key: 'llmflow.cost', value: { doubleValue: trace.estimated_cost || 0 } },
         { key: 'llmflow.span_type', value: { stringValue: spanType } },
     ]
-    if (EMIT_LEGACY_GENAI_ATTRS)
+    // Also emit the deprecated v1.36.0 GenAI names for collectors built against the old spec.
+    if (config.otlpExport.legacyAttributes)
         attributes.push(
             { key: 'gen_ai.system', value: { stringValue: trace.provider || 'unknown' } },
             {
@@ -130,18 +162,22 @@ export function traceToOtlpSpan(trace: Db.Span) {
         endTimeUnixNano: end.toString(),
         attributes,
         status: {
-            code: trace.status && trace.status >= 400 ? 2 : 1,
+            code: isFailedSpan(trace) ? 2 : 1,
             message: trace.error || undefined,
         },
     }
 }
 
-export function logToOtlpRecord(entry: Db.Log) {
+export function logToOtlpRecord(entry: Log) {
     const time = nanos(entry.timestamp)
-    const attributes: KeyValue[] = entry.event_name
-        ? [{ key: 'event.name', value: { stringValue: entry.event_name } }]
-        : []
-    attributes.push(...keyValues(entry.attributes))
+    const attributes: KeyValue[] = []
+    if (entry.event_name) {
+        attributes.push({ key: 'event.name', value: { stringValue: entry.event_name } })
+    }
+    for (const [key, value] of Object.entries(entry.attributes || {})) {
+        if (key === 'event.name' && entry.event_name) continue
+        attributes.push({ key, value: anyValue(value) })
+    }
     return {
         timeUnixNano: time,
         observedTimeUnixNano: entry.observed_timestamp ? nanos(entry.observed_timestamp) : time,
@@ -174,29 +210,18 @@ export type OtlpMetric = {
     histogram?: { dataPoints: DataPoint[]; aggregationTemporality: number }
 }
 
-export function metricToOtlpMetric(metric: Db.Metric): OtlpMetric {
-    const point: DataPoint = {
+export function metricToOtlpMetric(metric: Metric): OtlpMetric {
+    const basePoint: DataPoint = {
         attributes: keyValues(metric.attributes),
         timeUnixNano: metric.time_unix_nano || nanos(metric.timestamp),
         ...(metric.start_time_unix_nano ? { startTimeUnixNano: metric.start_time_unix_nano } : {}),
     }
-    if (metric.value_int != null) point.asInt = String(metric.value_int)
-    else if (metric.value_double != null) point.asDouble = metric.value_double
     const base = {
         name: metric.name,
         description: metric.description || '',
         unit: metric.unit || '',
     }
 
-    if (metric.metric_type === 'sum')
-        return {
-            ...base,
-            sum: {
-                dataPoints: [point],
-                aggregationTemporality: metric.aggregation_temporality ?? 2,
-                isMonotonic: metric.is_monotonic == null ? true : !!metric.is_monotonic,
-            },
-        }
     if (metric.metric_type === 'histogram') {
         const histogram = (metric.histogram_data || {}) as Histogram
         return {
@@ -204,7 +229,7 @@ export function metricToOtlpMetric(metric: Db.Metric): OtlpMetric {
             histogram: {
                 dataPoints: [
                     {
-                        ...point,
+                        ...basePoint,
                         count: histogram.count || 0,
                         sum: histogram.sum || 0,
                         bucketCounts: histogram.bucketCounts || [],
@@ -217,6 +242,20 @@ export function metricToOtlpMetric(metric: Db.Metric): OtlpMetric {
             },
         }
     }
+
+    const point: DataPoint = { ...basePoint }
+    if (metric.value_int != null) point.asInt = String(metric.value_int)
+    else if (metric.value_double != null) point.asDouble = metric.value_double
+
+    if (metric.metric_type === 'sum')
+        return {
+            ...base,
+            sum: {
+                dataPoints: [point],
+                aggregationTemporality: metric.aggregation_temporality ?? 2,
+                isMonotonic: metric.is_monotonic == null ? true : !!metric.is_monotonic,
+            },
+        }
     return { ...base, gauge: { dataPoints: [point] } }
 }
 
@@ -253,7 +292,7 @@ function groupByResource<R extends Stored, T>(
     return [...groups.values()]
 }
 
-export function buildTracesPayload(records: Db.Span[], serviceName = 'llmflow') {
+export function buildTracesPayload(records: Span[], serviceName = 'llmflow') {
     return {
         resourceSpans: groupByResource(records, traceToOtlpSpan, serviceName).map(
             ({ resource, scope, items }) => ({ resource, scopeSpans: [{ scope, spans: items }] }),
@@ -261,7 +300,7 @@ export function buildTracesPayload(records: Db.Span[], serviceName = 'llmflow') 
     }
 }
 
-export function buildLogsPayload(records: Db.Log[], serviceName = 'llmflow') {
+export function buildLogsPayload(records: Log[], serviceName = 'llmflow') {
     return {
         resourceLogs: groupByResource(records, logToOtlpRecord, serviceName).map(
             ({ resource, scope, items }) => ({
@@ -272,7 +311,7 @@ export function buildLogsPayload(records: Db.Log[], serviceName = 'llmflow') {
     }
 }
 
-export function buildMetricsPayload(records: Db.Metric[], serviceName = 'llmflow') {
+export function buildMetricsPayload(records: Metric[], serviceName = 'llmflow') {
     return {
         resourceMetrics: groupByResource(records, metricToOtlpMetric, serviceName).map(
             ({ resource, scope, items }) => ({
@@ -301,7 +340,7 @@ function hexIdsToBytes(value: unknown): unknown {
 export function encodePayload(
     kind: Kind,
     payload: object,
-    protocol: Protocol = PROTOCOL,
+    protocol: Protocol = parseProtocol(config.otlpExport.protocol),
 ): { contentType: string; body: string | Buffer } {
     if (protocol === 'http/json')
         return { contentType: 'application/json', body: JSON.stringify(payload) }
@@ -313,13 +352,14 @@ export function encodePayload(
     }
 }
 
-async function send(kind: Kind, payload: object) {
-    const endpoint = ENDPOINTS[kind]!
-    const { contentType, body } = encodePayload(kind, payload)
+async function send(kind: Kind, payload: object, cfg: ResolvedExportConfig) {
+    const endpoint = cfg.endpoints[kind]
+    if (!endpoint) return null
+    const { contentType, body } = encodePayload(kind, payload, cfg.protocol)
     try {
         const response = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': contentType, ...HEADERS },
+            headers: { 'Content-Type': contentType, ...cfg.headers },
             body,
             signal: AbortSignal.timeout(TIMEOUT_MS),
         })
@@ -330,63 +370,112 @@ async function send(kind: Kind, payload: object) {
     }
 }
 
-const batches: { traces: Db.Span[]; logs: Db.Log[]; metrics: Db.Metric[] } = {
+const batches: { traces: Span[]; logs: Log[]; metrics: Metric[] } = {
     traces: [],
     logs: [],
     metrics: [],
 }
+const droppedCounts: Record<Kind, number> = { traces: 0, logs: 0, metrics: 0 }
 const pending = new Set<Promise<void>>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
+let activeConfig: ResolvedExportConfig | null = null
 
-async function exportBatch(kind: Kind, records: object[]) {
-    const payload =
-        kind === 'traces'
-            ? buildTracesPayload(records as Db.Span[])
-            : kind === 'logs'
-              ? buildLogsPayload(records as Db.Log[])
-              : buildMetricsPayload(records as Db.Metric[])
-    const error = await send(kind, payload)
-    if (error) log.error(`Failed to export ${kind}: ${error}`)
-    else log.debug(`Exported ${records.length} ${kind} to ${ENDPOINTS[kind]}`)
+function currentConfig(): ResolvedExportConfig {
+    return activeConfig ?? readExportConfig()
 }
 
-function flush(kind: Kind) {
-    const records = batches[kind]
-    if (!records.length) return Promise.resolve()
-    batches[kind] = []
-    const promise = exportBatch(kind, records).finally(() => pending.delete(promise))
+function hasQueuedRecords() {
+    return KINDS.some((kind) => batches[kind].length > 0)
+}
+
+async function exportBatch(kind: Kind, records: object[], cfg: ResolvedExportConfig) {
+    const payload =
+        kind === 'traces'
+            ? buildTracesPayload(records as Span[])
+            : kind === 'logs'
+              ? buildLogsPayload(records as Log[])
+              : buildMetricsPayload(records as Metric[])
+    const error = await send(kind, payload, cfg)
+    if (error) log.error(`Failed to export ${kind}: ${error}`)
+    else log.debug(`Exported ${records.length} ${kind} to ${cfg.endpoints[kind]}`)
+}
+
+function dispatch(kind: Kind, force: boolean): boolean {
+    const cfg = currentConfig()
+    if (pending.size >= cfg.maxInFlight) return false
+    const list = batches[kind]
+    if (!list.length || (!force && list.length < cfg.batchSize)) return false
+    const records = list.splice(0, cfg.batchSize)
+    const promise = exportBatch(kind, records, cfg).finally(() => {
+        pending.delete(promise)
+        if (activeConfig) {
+            for (const nextKind of KINDS) {
+                if (pending.size >= activeConfig.maxInFlight) break
+                if (batches[nextKind].length >= activeConfig.batchSize) {
+                    dispatch(nextKind, false)
+                }
+            }
+            if (hasQueuedRecords()) scheduleFlush()
+        }
+    })
     pending.add(promise)
-    return promise
+    return true
 }
 
 export async function flushAll() {
-    await Promise.all([flush('traces'), flush('logs'), flush('metrics'), ...pending])
+    while (hasQueuedRecords() || pending.size > 0) {
+        let dispatched = false
+        for (const kind of KINDS) {
+            while (dispatch(kind, true)) dispatched = true
+        }
+        if (pending.size > 0) {
+            await Promise.race(pending)
+        } else if (!dispatched) {
+            break
+        }
+    }
 }
 
 function scheduleFlush() {
     if (flushTimer) return
+    const cfg = currentConfig()
     flushTimer = setTimeout(() => {
         flushTimer = null
         void flushAll()
-    }, FLUSH_INTERVAL_MS)
+    }, cfg.flushIntervalMs)
 }
 
 function queue<K extends Kind>(kind: K, record: (typeof batches)[K][number]) {
+    const cfg = currentConfig()
+    if (batches[kind].length >= cfg.maxQueueSize) {
+        droppedCounts[kind]++
+        if (droppedCounts[kind] === 1 || droppedCounts[kind] % 1000 === 0) {
+            log.warn(
+                `OTLP export queue full for ${kind} (max ${cfg.maxQueueSize}); dropped ${droppedCounts[kind]} record(s)`,
+            )
+        }
+        scheduleFlush()
+        return
+    }
     ;(batches[kind] as object[]).push(record)
-    if (batches[kind].length >= BATCH_SIZE) void flush(kind)
-    else scheduleFlush()
+    if (batches[kind].length >= cfg.batchSize) {
+        if (!dispatch(kind, false)) scheduleFlush()
+    } else {
+        scheduleFlush()
+    }
 }
 
 export function getConfig() {
+    const cfg = readExportConfig()
     return {
-        enabled: ENABLED,
-        endpoints: ENDPOINTS,
-        protocol: PROTOCOL,
-        batchSize: BATCH_SIZE,
-        flushIntervalMs: FLUSH_INTERVAL_MS,
-        hasTraces: !!ENDPOINTS.traces,
-        hasLogs: !!ENDPOINTS.logs,
-        hasMetrics: !!ENDPOINTS.metrics,
+        enabled: cfg.enabled,
+        endpoints: cfg.endpoints,
+        protocol: cfg.protocol,
+        batchSize: cfg.batchSize,
+        flushIntervalMs: cfg.flushIntervalMs,
+        hasTraces: !!cfg.endpoints.traces,
+        hasLogs: !!cfg.endpoints.logs,
+        hasMetrics: !!cfg.endpoints.metrics,
     }
 }
 
@@ -395,22 +484,38 @@ type Subscriptions = Pick<typeof Db, 'subscribeSpans' | 'subscribeLogs' | 'subsc
 // Subscribes the exporter to new records. The returned stop function unsubscribes and
 // flushes what is queued; it is a no-op when export is disabled.
 let stopHooks: (() => Promise<void>) | null = null
-export function initExportHooks(db: Subscriptions): () => Promise<void> {
+const onBeforeExit = () => {
+    void flushAll()
+}
+
+export function initExportHooks(
+    db: Subscriptions,
+    options: ExportHookOptions = {},
+): () => Promise<void> {
     if (stopHooks) return stopHooks
-    if (!ENABLED) return async () => {}
+    const cfg = readExportConfig(options)
+    if (!cfg.enabled) return async () => {}
+    activeConfig = cfg
+    droppedCounts.traces = 0
+    droppedCounts.logs = 0
+    droppedCounts.metrics = 0
     const unsubscribe: (() => void)[] = []
-    if (ENDPOINTS.traces) unsubscribe.push(db.subscribeSpans((trace) => queue('traces', trace)))
-    if (ENDPOINTS.logs) unsubscribe.push(db.subscribeLogs((entry) => queue('logs', entry)))
-    if (ENDPOINTS.metrics)
+    if (cfg.endpoints.traces) unsubscribe.push(db.subscribeSpans((trace) => queue('traces', trace)))
+    if (cfg.endpoints.logs) unsubscribe.push(db.subscribeLogs((entry) => queue('logs', entry)))
+    if (cfg.endpoints.metrics)
         unsubscribe.push(db.subscribeMetrics((metric) => queue('metrics', metric)))
-    process.on('beforeExit', flushAll)
-    stopHooks = () => {
+    process.on('beforeExit', onBeforeExit)
+    stopHooks = async () => {
         unsubscribe.forEach((stop) => stop())
-        process.off('beforeExit', flushAll)
+        process.off('beforeExit', onBeforeExit)
         if (flushTimer) clearTimeout(flushTimer)
         flushTimer = null
         stopHooks = null
-        return flushAll()
+        try {
+            await flushAll()
+        } finally {
+            activeConfig = null
+        }
     }
     return stopHooks
 }

@@ -1,12 +1,12 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte'
   import { connectionStatus } from '$lib/stores/websocket.svelte'
-  import { selectedItem, clearSelection } from '$lib/stores/timeline.svelte'
+  import { selectedItem, selectTimelineItem, clearSelection } from '$lib/stores/timeline.svelte'
   import { services, loadServices } from '$lib/stores/services.svelte'
   import { timelineItems } from '$lib/stores/timeline.svelte'
   import InvestigationLayout from '../shared/InvestigationLayout.svelte'
   import RequestView from '$lib/components/shared/RequestView.svelte'
   import { timelineState } from '$lib/stores/timeline.svelte'
-  import { onMount } from 'svelte'
   import { createDebounce } from '$lib/utils/debounce'
   import TimelineList from './TimelineList.svelte'
   import TimelineDetail from './TimelineDetail.svelte'
@@ -29,19 +29,23 @@
     searchInput = value
     searchDebounce.schedule(() => {
       timelineFilters.q = value
+      void loadTimeline()
     })
   }
 
   function handleToolChange(e: Event) {
-    timelineFilters.service_name = (e.target as HTMLInputElement).value
+    timelineFilters.service_name = (e.target as HTMLSelectElement).value
+    void loadTimeline()
   }
 
   function handleTypeChange(e: Event) {
     timelineFilters.type = (e.target as HTMLSelectElement).value
+    void loadTimeline()
   }
 
   function handleDateChange(e: Event) {
     timelineFilters.dateRange = (e.target as HTMLSelectElement).value
+    void loadTimeline()
   }
 
   function handleClear() {
@@ -51,7 +55,6 @@
   }
 
   onMount(() => {
-    loadServices()
     const unsubscribe = initTimelineSync()
     return () => {
       unsubscribe()
@@ -61,7 +64,10 @@
 
   $effect(() => {
     if (tabState.current === 'timeline') {
-      loadTimeline()
+      untrack(() => {
+        void loadServices()
+        void loadTimeline()
+      })
     }
   })
 </script>
@@ -82,10 +88,15 @@
     aria-label="Service"
     value={timelineFilters.service_name}
     onchange={handleToolChange}
-    ><option value="">All Services</option>{#each services.values as service}<option value={service}
-        >{service}</option
-      >{/each}</select
   >
+    <option value="">All Services</option>
+    {#if timelineFilters.service_name && !services.values.includes(timelineFilters.service_name)}
+      <option value={timelineFilters.service_name} selected>{timelineFilters.service_name}</option>
+    {/if}
+    {#each services.values as service}
+      <option value={service} selected={service === timelineFilters.service_name}>{service}</option>
+    {/each}
+  </select>
   <select
     id="timelineTypeFilter"
     aria-label="Type"
@@ -120,16 +131,23 @@
 </div>
 
 <div class="view-status">
-  <span
-    >{timelineItems.length} results · latest 100 matching records · Filters apply to this view · {connectionStatus.value ===
-    'connected'
-      ? 'Live'
-      : 'Disconnected · use Refresh'}</span
-  ><button class="btn-secondary" onclick={loadTimeline}>Refresh</button>
+  <span>
+    {timelineItems.length} results · latest 100 matching records · Filters apply to this view ·
+    {connectionStatus.value === 'connected' ? 'Live' : 'Disconnected · use Refresh'}
+  </span><button
+    class="btn-secondary"
+    onclick={() => {
+      void loadTimeline()
+      void loadServices()
+      if (selectedItem.value) void selectTimelineItem(selectedItem.value)
+    }}
+  >
+    Refresh
+  </button>
 </div>
 <RequestView state={timelineState} retry={loadTimeline}>
   <InvestigationLayout selected={!!selectedItem.value} close={clearSelection}>
-    {#snippet list()}<TimelineList />{/snippet}
+    {#snippet list()}<TimelineList onClear={handleClear} />{/snippet}
     {#snippet detail()}<TimelineDetail />{/snippet}
   </InvestigationLayout>
 </RequestView>

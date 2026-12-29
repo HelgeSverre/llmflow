@@ -23,15 +23,21 @@
         LLMFlow
         <span
           id="connectionStatus"
-          class="status-dot"
-          class:connected={connectionStatus.value === 'connected'}
-          class:disconnected={connectionStatus.value === 'disconnected'}
+          class={[
+            'status-dot',
+            {
+              connected: connectionStatus.value === 'connected',
+              disconnected: connectionStatus.value === 'disconnected',
+            },
+          ]}
           data-testid="connection-status"
-          title={connectionStatus.value === 'connected'
-            ? 'Connected'
-            : connectionStatus.value === 'disconnected'
-              ? 'Disconnected - retrying...'
-              : 'Connecting...'}
+          title={
+            connectionStatus.value === 'connected'
+              ? 'Connected'
+              : connectionStatus.value === 'disconnected'
+                ? 'Disconnected - retrying...'
+                : 'Connecting...'
+          }
         ></span>
       </h1>
       <button
@@ -72,14 +78,15 @@
     <div class="stats-bar" data-testid="stats-bar">
       <span class="scope-label">All time · all services</span>
       <div class="stat" data-testid="stat-traces">
-        <span class="stat-value" data-testid="total-requests"
-          >{formatNumber(stats.request_count)}</span
-        >
+        <span class="stat-value" data-testid="total-requests">
+          {formatNumber(stats.request_count)}
+        </span>
         <span class="stat-label">Spans</span>
       </div>
       <div class="stat" data-testid="stat-tokens">
-        <span class="stat-value" data-testid="total-tokens">{formatNumber(stats.total_tokens)}</span
-        >
+        <span class="stat-value" data-testid="total-tokens">
+          {formatNumber(stats.total_tokens)}
+        </span>
         <span class="stat-label">Tokens</span>
       </div>
       <div class="stat" data-testid="stat-cost">
@@ -87,9 +94,9 @@
         <span class="stat-label">Cost</span>
       </div>
       <div class="stat" data-testid="stat-latency">
-        <span class="stat-value" data-testid="avg-latency"
-          >{formatLatency(stats.avg_duration_ms)}</span
-        >
+        <span class="stat-value" data-testid="avg-latency">
+          {formatLatency(stats.avg_duration_ms)}
+        </span>
         <span class="stat-label">Avg Latency</span>
       </div>
     </div>

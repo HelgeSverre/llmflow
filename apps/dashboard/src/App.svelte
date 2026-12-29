@@ -13,7 +13,7 @@
   import SessionsTab from '$lib/components/sessions/SessionsTab.svelte'
   import { tabState, initTabHashSync, setTab, validTabs } from '$lib/stores/tabs.svelte'
   import { toggleTheme } from '$lib/theme'
-  import { initWebSocket, disconnectWebSocket } from '$lib/stores/websocket.svelte'
+  import { initWebSocket, disconnectWebSocket, onReconnect } from '$lib/stores/websocket.svelte'
   import { loadStats, initStatsSync } from '$lib/stores/stats.svelte'
 
   onMount(() => {
@@ -21,9 +21,19 @@
     initWebSocket()
     loadStats()
     const stopStatsSync = initStatsSync()
+    const stopReconnectSync = onReconnect(() => {
+      void refreshActiveTab()
+    })
 
-    // Polling fallback for stats
-    const statsInterval = setInterval(loadStats, 30000)
+    // Polling fallback for stats (skip when backgrounded; catch up on return)
+    const statsInterval = setInterval(() => {
+      if (!document.hidden) void loadStats()
+    }, 30000)
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void loadStats()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
 
     // Keyboard shortcuts
     const handleKeydown = (e: KeyboardEvent) => {
@@ -64,21 +74,31 @@
       }
 
       // "t" to toggle theme
-      if (e.key === 't' && !e.ctrlKey && !e.metaKey) {
+      if (e.key === 't') {
         e.preventDefault()
         toggleTheme()
         return
       }
 
       // Arrow key / j/k navigation
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'j' || e.key === 'k') {
-        e.preventDefault()
-        navigateList(e.key === 'ArrowDown' || e.key === 'j' ? 1 : -1)
-        return
+      if (
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'j' || e.key === 'k') &&
+        !e.shiftKey &&
+        (tabState.current === 'timeline' ||
+          tabState.current === 'traces' ||
+          tabState.current === 'logs') &&
+        !focused?.closest('.inspector, .detail-pane, [role="tree"]')
+      ) {
+        const panel = document.querySelector<HTMLElement>('.tab-content.active .panel-left')
+        if (panel && panel.offsetParent !== null) {
+          e.preventDefault()
+          navigateList(e.key === 'ArrowDown' || e.key === 'j' ? 1 : -1)
+          return
+        }
       }
 
       // "r" to refresh
-      if (e.key === 'r' && !e.ctrlKey && !e.metaKey) {
+      if (e.key === 'r') {
         e.preventDefault()
         void refreshActiveTab()
         return
@@ -123,7 +143,9 @@
       disconnectWebSocket()
       stopTabSync()
       stopStatsSync()
+      stopReconnectSync()
       clearInterval(statsInterval)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('keydown', handleKeydown)
     }
   })

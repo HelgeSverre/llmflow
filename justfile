@@ -44,7 +44,7 @@ start-verbose:
 # Run all tests, or `just test <path>` for matching server and package test files
 [group('test')]
 test *args:
-    {{ if args == "" { "bun run test" } else { "bun test --isolate --path-ignore-patterns='**/live/**' " + args } }}
+    {{ if args == "" { "bun run test" } else { "bun test --parallel --path-ignore-patterns='**/live/**' " + args } }}
 
 # Run server and package tests
 [group('test')]
@@ -126,7 +126,7 @@ release *args:
 env-docs:
     bun run env:docs
 
-# Regenerate the bundled pricing fallback from LiteLLM
+# Regenerate the bundled pricing from LiteLLM
 [group('build')]
 pricing-refresh:
     bun run pricing:refresh

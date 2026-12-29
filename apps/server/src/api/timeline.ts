@@ -1,6 +1,6 @@
 // Traces and logs merged into one newest-first feed.
 import * as db from '@llmflow/db'
-import type { Route } from './router'
+import { MAX_LIMIT, parseIntParam, parseNumberParam, type Route } from './router'
 
 type Row = Record<string, unknown>
 type Item = { timestamp: number } & Row
@@ -24,11 +24,19 @@ export const timelineRoutes: Route[] = [
         'GET',
         '/api/timeline',
         (_req, url) => {
-            const limit = Number(url.searchParams.get('limit') || '100')
+            const parsedLimit = parseIntParam(url, 'limit', {
+                defaultValue: 100,
+                min: 1,
+                max: MAX_LIMIT,
+            })
+            if (!parsedLimit.ok) return parsedLimit.response
+            const parsedDateFrom = parseNumberParam(url, 'date_from')
+            if (!parsedDateFrom.ok) return parsedDateFrom.response
+            const limit = parsedLimit.value
             const params = url.searchParams
             const service_name = params.get('service_name') || undefined
             const q = params.get('q') || undefined
-            const date_from = params.get('date_from') ? Number(params.get('date_from')) : undefined
+            const date_from = parsedDateFrom.value
             const type = params.get('type') || ''
             const items: Item[] = []
 

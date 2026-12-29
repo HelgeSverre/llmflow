@@ -34,7 +34,7 @@ export function isolatedEnv(directory: string, overrides: Env = {}): Env {
         PROXY_PORT: '0',
         LLMFLOW_URL: undefined,
         PRICING_URL: 'https://127.0.0.1:1/pricing.json',
-        OTLP_EXPORT_ENABLED: 'false',
+        OTLP_EXPORT_ENABLED: undefined,
         OTLP_EXPORT_ENDPOINT: undefined,
         OTLP_EXPORT_TRACES_ENDPOINT: undefined,
         OTLP_EXPORT_LOGS_ENDPOINT: undefined,

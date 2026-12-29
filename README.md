@@ -29,7 +29,7 @@ npx llmflow
 
 # From a checkout (requires Bun)
 git clone https://github.com/HelgeSverre/llmflow.git
-cd llmflow && bun install && bun run start
+cd llmflow && bun install && bun run build && bun run start
 
 # Docker, published on host loopback only
 docker run -p 127.0.0.1:1337:1337 -p 127.0.0.1:8080:8080 helgesverre/llmflow
@@ -160,8 +160,9 @@ Spans carrying one of these attributes are grouped into one session in the **Ses
 | Vercel AI SDK                   | `ai.telemetry.metadata.sessionId`             |
 | OTel resource fallback          | `service.instance.id` resource attribute      |
 
-For chat-thread correlation, set `gen_ai.conversation.id` (OTel) or
-`traceloop.association.properties.thread_id`.
+For chat-thread correlation, set `gen_ai.conversation.id` (OTel),
+`traceloop.association.properties.thread_id` (Traceloop) or
+`ai.telemetry.metadata.threadId` (Vercel AI SDK).
 
 ### Forwarding to another backend
 
@@ -242,18 +243,18 @@ Every setting is an environment variable; `.env.example` lists them all with the
 
 **OTLP export**
 
-| Variable                        | Default     | Description                                                     |
-| ------------------------------- | ----------- | --------------------------------------------------------------- |
-| `OTLP_EXPORT_ENABLED`           | `false`     | Enable export (true); setting any endpoint enables it too       |
-| `OTLP_EXPORT_TRACES_ENDPOINT`   |             | Full traces URL                                                 |
-| `OTLP_EXPORT_ENDPOINT`          |             | Alias for the traces URL; it does not enable logs or metrics    |
-| `OTLP_EXPORT_LOGS_ENDPOINT`     |             | Full logs URL; logs are exported only when set                  |
-| `OTLP_EXPORT_METRICS_ENDPOINT`  |             | Full metrics URL; metrics are exported only when set            |
-| `OTLP_EXPORT_PROTOCOL`          | `http/json` | http/json or http/protobuf (Phoenix accepts protobuf only)      |
-| `OTLP_EXPORT_HEADERS`           |             | Headers sent with every export (comma-separated key=value)      |
-| `OTLP_EXPORT_BATCH_SIZE`        | `100`       | Records per export batch, per signal                            |
-| `OTLP_EXPORT_FLUSH_INTERVAL_MS` | `5000`      | Milliseconds between flushes                                    |
-| `LLMFLOW_OTLP_LEGACY_ATTRS`     | `0`         | Also export the deprecated v1.36.0 GenAI attribute names (1=on) |
+| Variable                        | Default     | Description                                                                  |
+| ------------------------------- | ----------- | ---------------------------------------------------------------------------- |
+| `OTLP_EXPORT_ENABLED`           | `false`     | Enable (true) or disable (false) export; when unset, any endpoint enables it |
+| `OTLP_EXPORT_TRACES_ENDPOINT`   |             | Full traces URL                                                              |
+| `OTLP_EXPORT_ENDPOINT`          |             | Alias for the traces URL; it does not enable logs or metrics                 |
+| `OTLP_EXPORT_LOGS_ENDPOINT`     |             | Full logs URL; logs are exported only when set                               |
+| `OTLP_EXPORT_METRICS_ENDPOINT`  |             | Full metrics URL; metrics are exported only when set                         |
+| `OTLP_EXPORT_PROTOCOL`          | `http/json` | http/json or http/protobuf (Phoenix accepts protobuf only)                   |
+| `OTLP_EXPORT_HEADERS`           |             | Headers sent with every export (comma-separated key=value)                   |
+| `OTLP_EXPORT_BATCH_SIZE`        | `100`       | Records per export batch, per signal                                         |
+| `OTLP_EXPORT_FLUSH_INTERVAL_MS` | `5000`      | Milliseconds between flushes                                                 |
+| `LLMFLOW_OTLP_LEGACY_ATTRS`     | `0`         | Also export the deprecated v1.36.0 GenAI attribute names (1=on)              |
 
 **Development**
 
@@ -278,8 +279,8 @@ Costs come from [LiteLLM's model price table](https://github.com/BerriAI/litellm
 fetched over HTTPS at startup and every 24 hours. Set `PRICING_URL` to use a mirror.
 
 When the fetch fails (offline, blocked egress), LLMFlow uses a snapshot bundled into the server:
-the chat models of the providers LLMFlow proxies, regenerated with `bun run pricing:refresh`. Costs
-keep being calculated at the snapshot's rates.
+the chat, responses, completion and embedding models of the providers LLMFlow proxies, regenerated
+with `bun run pricing:refresh`. Costs keep being calculated at the snapshot's rates.
 
 `GET /api/health` reports which table is in use:
 
@@ -351,8 +352,9 @@ ports can read your traces and send requests through the proxy.
 - **Logs and metrics.** `MAX_LOGS` and `MAX_METRICS` bound stored rows; the oldest are removed.
 - **Proxy.** Idle socket timeouts are off so slow and quiet streams survive; `PROXY_TIMEOUT_MS`
   sets the overall upstream deadline. A client that disconnects cancels the upstream request.
-  Capture keeps up to 2 MiB of response text, 2 MiB of tool-call arguments (1 MiB per call),
-  4 MiB per streaming event and 16 MiB per non-streaming response.
+  Incoming proxy request bodies are capped at 16 MiB (`POST /api/spans` at 4 MiB). Capture keeps up
+  to 2 MiB of response text, 2 MiB of tool-call arguments (1 MiB per call), 4 MiB per streaming
+  event and 16 MiB per non-streaming response.
 - **OTLP.** Request bodies are limited to 4 MiB, and to 16 MiB after gzip decompression.
 - **Ports.** `npx llmflow` and `bun run start` fail if a port is taken. The development commands
   pick a free port instead and print it.
@@ -362,12 +364,12 @@ ports can read your traces and send requests through the proxy.
 ## Development
 
 LLMFlow is a Bun workspaces monorepo: the server (`apps/server`, published to npm as `llmflow`),
-the Svelte dashboard (`apps/dashboard`), seven packages under `packages/` and the Playwright suite
-in `e2e/playwright`. [ARCHITECTURE.md](ARCHITECTURE.md) describes how they fit together.
+the Svelte dashboard (`apps/dashboard`), workspace packages under `packages/` and the Playwright
+suite in `e2e/playwright`. [ARCHITECTURE.md](ARCHITECTURE.md) describes how they fit together.
 
-Bun (1.3.13 or newer; CI and Docker use the version in `.bun-version`) installs, builds, tests and
-runs the server. Node.js is needed for the `npx` launcher and for Node-based tools (Vite, Vitest,
-Playwright, `npm pack`).
+Bun (1.3.13 or newer; CI and Docker use the version in `.bun-version`) installs, builds, packs
+(`bun pm pack`), tests and runs the server. Node.js is needed for the `npx` launcher and for
+Node-based tools (Vite, Vitest, Playwright, `npm publish`).
 
 ```bash
 git clone https://github.com/HelgeSverre/llmflow.git
@@ -378,25 +380,26 @@ bun run dev
 `bun run dev` starts the server and the Vite dashboard with hot reload, and prints their URLs.
 Open the Vite URL (5173 by default); it proxies `/api` and `/ws` to the server.
 
-| Command                                | What it does                                                                      |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| `bun run dev`                          | Server and Vite dashboard together, on free ports if the preferred ones are taken |
-| `bun run dev:server` / `dev:dashboard` | One side only, in its own terminal; the dashboard finds the running server        |
-| `bun run dev:status`                   | The development servers running from this checkout                                |
-| `bun run demo` / `demo:many`           | Send sample traces, logs and metrics to the running server (`--count=N` loops)    |
-| `bun run start`                        | Run the server from source                                                        |
-| `bun run build`                        | Build the dashboard and the bundled server into `apps/server/dist/`               |
-| `bun run check`                        | Typecheck every workspace, lint (oxlint) and check formatting (oxfmt)             |
-| `bun run format`                       | Format the repository                                                             |
-| `bun run test`                         | Server, package and dashboard tests                                               |
-| `bun run test:e2e`                     | Playwright tests against a built, seeded server                                   |
-| `bun run test:live`                    | Tests against real provider APIs (billable; skipped without keys)                 |
-| `bun run test:package`                 | Pack `llmflow` and `llmflow-sdk` and test the tarballs in a clean project         |
-| `bun run env:docs`                     | Regenerate the configuration docs from `packages/shared/src/config.ts`            |
-| `bun run pricing:refresh`              | Regenerate the bundled pricing fallback from LiteLLM                              |
+| Command                                | What it does                                                                          |
+| -------------------------------------- | ------------------------------------------------------------------------------------- |
+| `bun run dev`                          | Server and Vite dashboard together, on free ports if the preferred ones are taken     |
+| `bun run dev:server` / `dev:dashboard` | One side only, in its own terminal; the dashboard finds the running server            |
+| `bun run dev:status`                   | The development servers running from this checkout                                    |
+| `bun run demo` / `demo:many`           | Send sample traces, logs and metrics to the running server (`--count=N`, `--delay=N`) |
+| `bun run start`                        | Run the server from source                                                            |
+| `bun run build`                        | Build the dashboard and the bundled server into `apps/server/dist/`                   |
+| `bun run check`                        | Typecheck every workspace, lint (oxlint) and check formatting (oxfmt)                 |
+| `bun run format`                       | Format the repository                                                                 |
+| `bun run test`                         | Server, package and dashboard tests                                                   |
+| `bun run test:e2e`                     | Playwright end-to-end tests against built, seeded servers                             |
+| `bun run test:live`                    | Tests against real provider APIs (billable; skipped without keys)                     |
+| `bun run test:package`                 | Pack `llmflow` and `llmflow-sdk` and test the tarballs in a clean project             |
+| `bun run env:docs`                     | Regenerate the configuration docs from `packages/shared/src/config.ts`                |
+| `bun run pricing:refresh`              | Regenerate the bundled pricing from LiteLLM                                           |
 
-`just --list` shows the same commands as `just` recipes, with `-` for `:` (`just dev-server`); `just check` also
-runs the tests, and `just test <path>` runs only matching server and package test files.
+`just --list` shows the same commands as `just` recipes, mostly with `-` for `:` (`just dev-server`;
+`just status` corresponds to `dev:status` and also lists running Docker containers). `just check`
+also runs the tests, and `just test <path>` runs only matching server and package test files.
 
 ### Tests
 
@@ -428,6 +431,7 @@ install. Docker builds the same layout from source.
 
 Releases are cut with `just release <version>` and published by a GitHub Actions workflow when
 the tag is pushed; [RELEASING.md](RELEASING.md) has the steps and the required secrets.
+
 ---
 
 ## License

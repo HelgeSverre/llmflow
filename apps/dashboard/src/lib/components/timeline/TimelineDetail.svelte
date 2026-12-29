@@ -10,6 +10,7 @@
   import type { Log } from '$lib/stores/logs.svelte'
   import SpanDetailPanel from '../trace-viewer/SpanDetailPanel.svelte'
 
+  import { formatLogBody } from '$lib/utils/format'
   import CorrelationActions from '../shared/CorrelationActions.svelte'
   const detail = $derived(
     selectedItem.value?.type === 'trace' ? (selectedItemData.value as TraceDetail | null) : null,
@@ -37,11 +38,9 @@
 <div class="panel-right" data-testid="timeline-detail-panel">
   <div class="detail-header">
     <h2 data-testid="timeline-detail-title">{selectedItem.value?.title || 'Select an item'}</h2>
-    <span class="detail-meta" data-testid="timeline-detail-meta"
-      >{[selectedItem.value?.type, selectedItem.value?.service_name]
-        .filter(Boolean)
-        .join(' · ')}</span
-    >
+    <span class="detail-meta" data-testid="timeline-detail-meta">
+      {[selectedItem.value?.type, selectedItem.value?.service_name].filter(Boolean).join(' · ')}
+    </span>
   </div>
   <div class="detail-body">
     {#if selectedItemError.value}
@@ -49,8 +48,10 @@
         <p role="alert">{selectedItemError.value}</p>
         <button
           class="btn-secondary"
-          onclick={() => selectedItem.value && selectTimelineItem(selectedItem.value)}>Retry</button
+          onclick={() => selectedItem.value && selectTimelineItem(selectedItem.value)}
         >
+          Retry
+        </button>
       </section>
     {/if}
     {#if span}
@@ -60,7 +61,7 @@
         <h3>{log.severity_text || 'Log'}</h3>
         <CorrelationActions traceId={log.trace_id} spanId={log.span_id} />
         <h3>Body</h3>
-        <pre data-testid="log-body">{log.body ?? 'No body captured.'}</pre>
+        <pre data-testid="log-body">{formatLogBody(log.body, 'No body captured.')}</pre>
         <h3>Attributes</h3>
         <pre>{JSON.stringify(log.attributes || {}, null, 2)}</pre>
         <h3>Resource</h3>
@@ -75,7 +76,7 @@
         {#each relatedLogs as entry (entry.id)}
           <article>
             <strong>{entry.severity_text}</strong>
-            <pre>{entry.body}</pre>
+            <pre>{formatLogBody(entry.body, 'No body captured.')}</pre>
           </article>
         {/each}
       </section>

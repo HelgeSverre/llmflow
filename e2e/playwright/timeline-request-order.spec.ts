@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 test('Timeline filters fetch once and Clear cancels pending search', async ({ page }) => {
     await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })

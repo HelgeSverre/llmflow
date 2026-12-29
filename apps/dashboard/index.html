@@ -11,7 +11,10 @@
         <script>
             // Apply theme immediately to prevent flash
             ;(function () {
-                const saved = localStorage.getItem('llmflow-theme')
+                let saved = null
+                try {
+                    saved = localStorage.getItem('llmflow-theme')
+                } catch {}
                 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
                 if (saved === 'dark' || (!saved && prefersDark)) {
                     document.documentElement.setAttribute('data-theme', 'dark')

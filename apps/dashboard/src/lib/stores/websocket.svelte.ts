@@ -7,15 +7,25 @@ let retryDelay = 1000
 const WS_MAX_RETRY = 30000
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let stopped = false
+let wasDisconnected = false
 
 type MessageHandler = (msg: { type: string; payload: unknown }) => void
 const handlers: MessageHandler[] = []
+const reconnectHandlers: Array<() => void> = []
 
 export function onMessage(handler: MessageHandler) {
   handlers.push(handler)
   return () => {
     const idx = handlers.indexOf(handler)
     if (idx > -1) handlers.splice(idx, 1)
+  }
+}
+
+export function onReconnect(handler: () => void) {
+  reconnectHandlers.push(handler)
+  return () => {
+    const idx = reconnectHandlers.indexOf(handler)
+    if (idx > -1) reconnectHandlers.splice(idx, 1)
   }
 }
 
@@ -34,12 +44,23 @@ export function initWebSocket() {
     if (ws !== socket) return
     connectionStatus.value = 'connected'
     retryDelay = 1000
+    if (wasDisconnected) {
+      wasDisconnected = false
+      for (const handler of reconnectHandlers.slice()) {
+        try {
+          handler()
+        } catch (error) {
+          console.error('WebSocket reconnect handler error:', error)
+        }
+      }
+    }
   }
   socket.onclose = () => {
     if (ws !== socket) return
     ws = null
     connectionStatus.value = 'disconnected'
     if (stopped || retryTimer) return
+    wasDisconnected = true
     retryTimer = setTimeout(() => {
       retryTimer = null
       initWebSocket()
@@ -70,6 +91,7 @@ export function initWebSocket() {
 
 export function disconnectWebSocket() {
   stopped = true
+  wasDisconnected = false
   if (retryTimer) clearTimeout(retryTimer)
   retryTimer = null
   const socket = ws

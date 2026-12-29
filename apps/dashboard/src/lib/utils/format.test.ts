@@ -3,9 +3,11 @@ import {
   formatCost,
   formatExactCost,
   formatLatency,
+  formatLogBody,
   formatNumber,
   formatTime,
   formatTimestamp,
+  getDateRange,
   plural,
 } from './format'
 
@@ -104,5 +106,32 @@ describe('plural', () => {
     [1500, 'log', '1,500 logs'],
   ])('%s %s -> %s', (value, noun, expected) => {
     expect(plural(value, noun)).toBe(expected)
+  })
+})
+
+describe('formatLogBody', () => {
+  it('treats null, undefined, empty string, and literal "null" as empty', () => {
+    for (const empty of [null, undefined, '', 'null']) {
+      expect(formatLogBody(empty)).toBe('-')
+      expect(formatLogBody(empty, 'No body captured.')).toBe('No body captured.')
+    }
+  })
+
+  it('preserves non-empty strings and stringifies objects', () => {
+    expect(formatLogBody('hello')).toBe('hello')
+    expect(formatLogBody({ ok: true })).toBe('{\n  "ok": true\n}')
+  })
+})
+
+describe('getDateRange', () => {
+  it('returns timestamps relative to now and null for unknown ranges', () => {
+    vi.useFakeTimers()
+    const now = Date.UTC(2026, 0, 15, 12, 0, 0)
+    vi.setSystemTime(now)
+    expect(getDateRange('')).toBeNull()
+    expect(getDateRange('1h')).toBe(now - 3_600_000)
+    expect(getDateRange('24h')).toBe(now - 86_400_000)
+    expect(getDateRange('7d')).toBe(now - 7 * 86_400_000)
+    expect(getDateRange('custom')).toBeNull()
   })
 })

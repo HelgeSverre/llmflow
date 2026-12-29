@@ -1,17 +1,18 @@
 import { Database } from 'bun:sqlite'
-import { migrate } from './migrations'
-import fs from 'fs'
+import fs from 'node:fs'
+import path from 'node:path'
 import { config } from '@llmflow/shared/config'
 import { sanitizeHeaders, sanitizePath } from '@llmflow/shared/redaction'
+import { migrate } from './migrations'
 
-const DATA_DIR = config.dataDir
 const DB_PATH = config.dbPath
 const MAX_SPANS = config.maxSpans
-const MAX_LOGS = config.maxLogs
-const MAX_METRICS = config.maxMetrics
+const MAX_LOGS = Math.max(1, config.maxLogs)
+const MAX_METRICS = Math.max(1, config.maxMetrics)
+const MAX_ANALYTICS_DAYS = 3650
 
-if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true })
+if (DB_PATH !== ':memory:') {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true })
 }
 
 const db = new Database(DB_PATH, { create: true })
@@ -24,6 +25,21 @@ db.exec('PRAGMA journal_mode=WAL')
 db.exec('PRAGMA busy_timeout=5000')
 db.exec('PRAGMA synchronous=NORMAL')
 db.exec('PRAGMA secure_delete=ON')
+
+function failedSpanSql(alias?: string) {
+    const col = (name: string) => (alias ? `${alias}.${name}` : name)
+    return `(${col('status')} >= 400 OR COALESCE(${col('error')}, '') != '')`
+}
+
+export const FAILED_SPAN_SQL = failedSpanSql()
+
+export function isFailedSpan(span: Pick<Span, 'status' | 'error'>): boolean {
+    return (span.status != null && span.status >= 400) || Boolean(span.error)
+}
+
+function likePattern(query: string): string {
+    return `%${query.replace(/[\\%_]/g, '\\$&')}%`
+}
 
 // Parse a JSON column that may be NULL, empty, or malformed (e.g. a
 // passthrough body that wasn't actually JSON). Never throws.
@@ -84,34 +100,43 @@ const insertTraceStmt = db.query(`
     )
 `)
 
-function pruneTraces(insertedTraceId: string) {
-    const count = () =>
-        (
-            db.query('SELECT span_count FROM retention_counts WHERE id=1').get() as {
-                span_count: number
-            }
-        ).span_count
+const getSpanCountStmt = db.query('SELECT span_count FROM retention_counts WHERE id = 1')
+const getLogCountTotalStmt = db.query('SELECT log_count FROM retention_counts WHERE id = 1')
+const getMetricCountTotalStmt = db.query('SELECT metric_count FROM retention_counts WHERE id = 1')
+const findOversizedTraceStmt = db.query(
+    'SELECT trace_id FROM trace_groups WHERE trace_id = ? AND span_count > ?',
+)
+const findOldestTraceStmt = db.query(
+    'SELECT trace_id FROM trace_groups ORDER BY latest_timestamp, trace_id LIMIT 1',
+)
+const recordEvictedTraceStmt = db.query('INSERT OR REPLACE INTO evicted_traces VALUES (?, ?)')
+const deleteTraceSpansStmt = db.query('DELETE FROM spans WHERE COALESCE(trace_id, id) = ?')
+const trimEvictedTracesStmt = db.query(
+    'DELETE FROM evicted_traces WHERE trace_id NOT IN (SELECT trace_id FROM evicted_traces ORDER BY evicted_at DESC LIMIT ?)',
+)
+
+function pruneTraces(insertedTraceIds: Iterable<string>): Set<string> {
+    const evicted = new Set<string>()
+    const insertedList = [...new Set(insertedTraceIds)]
+    const count = () => (getSpanCountStmt.get() as { span_count: number }).span_count
     while (count() > MAX_SPANS) {
-        const oversized = db
-            .query('SELECT trace_id FROM trace_groups WHERE trace_id=? AND span_count>?')
-            .get(insertedTraceId, MAX_SPANS)
-        const oldest =
-            oversized ||
-            db
-                .query(
-                    'SELECT trace_id FROM trace_groups ORDER BY latest_timestamp,trace_id LIMIT 1',
-                )
-                .get()
+        let oversized: { trace_id: string } | null = null
+        for (const traceId of insertedList) {
+            if (evicted.has(traceId)) continue
+            oversized = findOversizedTraceStmt.get(traceId, MAX_SPANS) as {
+                trace_id: string
+            } | null
+            if (oversized) break
+        }
+        const oldest = oversized || (findOldestTraceStmt.get() as { trace_id: string } | null)
         if (!oldest) break
-        const id = (oldest as { trace_id: string }).trace_id
-        db.transaction(() => {
-            db.query('INSERT OR REPLACE INTO evicted_traces VALUES(?,?)').run(id, Date.now())
-            db.query('DELETE FROM spans WHERE COALESCE(trace_id,id)=?').run(id)
-            db.query(
-                'DELETE FROM evicted_traces WHERE trace_id NOT IN (SELECT trace_id FROM evicted_traces ORDER BY evicted_at DESC LIMIT ?)',
-            ).run(MAX_SPANS)
-        })()
+        const id = oldest.trace_id
+        evicted.add(id)
+        recordEvictedTraceStmt.run(id, Date.now())
+        deleteTraceSpansStmt.run(id)
+        trimEvictedTracesStmt.run(MAX_SPANS)
     }
+    return evicted
 }
 
 export function wasTraceEvicted(traceId: string): boolean {
@@ -136,10 +161,19 @@ const insertLogStmt = db.query(`
 
 const deleteLogOverflowStmt = db.query(`
     DELETE FROM logs
-    WHERE id NOT IN (
-        SELECT id FROM logs ORDER BY timestamp DESC LIMIT $limit
+    WHERE id IN (
+        SELECT id FROM logs ORDER BY timestamp ASC, rowid ASC LIMIT $excess
     )
+    RETURNING id
 `)
+
+function pruneLogs(): Set<string> {
+    const { log_count } = getLogCountTotalStmt.get() as { log_count: number }
+    const excess = log_count - MAX_LOGS
+    if (excess <= 0) return new Set()
+    const rows = deleteLogOverflowStmt.all({ $excess: excess }) as { id: string }[]
+    return new Set(rows.map((row) => row.id))
+}
 
 const insertMetricStmt = db.query(`
     INSERT INTO metrics (
@@ -161,10 +195,19 @@ const insertMetricStmt = db.query(`
 
 const deleteMetricOverflowStmt = db.query(`
     DELETE FROM metrics
-    WHERE id NOT IN (
-        SELECT id FROM metrics ORDER BY timestamp DESC LIMIT $limit
+    WHERE id IN (
+        SELECT id FROM metrics ORDER BY timestamp ASC, rowid ASC LIMIT $excess
     )
+    RETURNING id
 `)
+
+function pruneMetrics(): Set<string> {
+    const { metric_count } = getMetricCountTotalStmt.get() as { metric_count: number }
+    const excess = metric_count - MAX_METRICS
+    if (excess <= 0) return new Set()
+    const rows = deleteMetricOverflowStmt.all({ $excess: excess }) as { id: string }[]
+    return new Set(rows.map((row) => row.id))
+}
 
 type Subscriber<T> = (record: T) => void | Promise<void>
 function subscriptions<T>() {
@@ -177,9 +220,11 @@ function subscriptions<T>() {
             }
         },
         emit(record: T) {
+            if (listeners.size === 0) return
+            const clone = listeners.size > 1
             for (const fn of listeners) {
                 try {
-                    Promise.resolve(fn(structuredClone(record))).catch(() => {})
+                    Promise.resolve(fn(clone ? structuredClone(record) : record)).catch(() => {})
                 } catch {
                     /* Persistence and other subscribers must still succeed. */
                 }
@@ -377,32 +422,34 @@ export interface MetricFilters {
 }
 
 // Span functions
-export function insertSpan(trace: Span) {
-    trace = {
+function prepareSpan(trace: Span): Span {
+    return {
         ...trace,
         request_headers: sanitizeHeaders(trace.request_headers),
         response_headers: sanitizeHeaders(trace.response_headers),
         request_path: sanitizePath(trace.request_path),
         trace_id: trace.trace_id || trace.id,
     }
+}
 
+function runInsertSpan(trace: Span) {
     insertTraceStmt.run({
         $id: trace.id,
         $timestamp: trace.timestamp,
         $duration_ms: trace.duration_ms ?? null,
         $provider: trace.provider || null,
         $model: trace.model || null,
-        $prompt_tokens: trace.prompt_tokens || 0,
-        $completion_tokens: trace.completion_tokens || 0,
-        $total_tokens: trace.total_tokens || 0,
-        $estimated_cost: trace.estimated_cost || 0,
-        $status: trace.status || null,
+        $prompt_tokens: trace.prompt_tokens ?? 0,
+        $completion_tokens: trace.completion_tokens ?? 0,
+        $total_tokens: trace.total_tokens ?? 0,
+        $estimated_cost: trace.estimated_cost ?? 0,
+        $status: trace.status ?? null,
         $error: trace.error || null,
         $request_method: trace.request_method || null,
         $request_path: trace.request_path || null,
         $request_headers: JSON.stringify(trace.request_headers || {}),
         $request_body: JSON.stringify(trace.request_body || {}),
-        $response_status: trace.response_status || null,
+        $response_status: trace.response_status ?? null,
         $response_headers: JSON.stringify(trace.response_headers || {}),
         $response_body: JSON.stringify(trace.response_body || {}),
         $tags: JSON.stringify(trace.tags || []),
@@ -410,19 +457,62 @@ export function insertSpan(trace: Span) {
         $parent_id: trace.parent_id || null,
         $span_type: trace.span_type || 'llm',
         $span_name: trace.span_name || null,
-        $input: JSON.stringify(trace.input || null),
-        $output: JSON.stringify(trace.output || null),
+        $input: JSON.stringify(trace.input ?? null),
+        $output: JSON.stringify(trace.output ?? null),
         $attributes: JSON.stringify(trace.attributes || {}),
         $service_name: trace.service_name || null,
         $session_id: trace.session_id || null,
         $conversation_id: trace.conversation_id || null,
         $agent_name: trace.agent_name || null,
     })
-
-    pruneTraces(trace.trace_id!)
-
-    traceSubscriptions.emit(trace)
 }
+
+const insertSpansTx = db.transaction((records: Span[]) => {
+    for (const trace of records) runInsertSpan(trace)
+    return pruneTraces(records.map((trace) => trace.trace_id!))
+})
+
+export function insertSpans(traces: Span[]) {
+    if (traces.length === 0) return
+    const prepared = traces.map(prepareSpan)
+    const evicted = insertSpansTx(prepared)
+    for (const trace of prepared) {
+        if (!evicted.has(trace.trace_id!)) traceSubscriptions.emit(trace)
+    }
+}
+
+export function insertSpan(trace: Span) {
+    insertSpans([trace])
+}
+
+// Compute has_child_error in a single O(edges) recursive query per returned page instead
+// of a correlated recursive CTE per row.
+const childErrorsStmt = db.query(`
+    WITH RECURSIVE
+        page(id) AS (SELECT value FROM json_each($ids)),
+        descendants(id, parent_id) AS (
+            SELECT child.id, child.parent_id
+            FROM spans child
+            JOIN page p ON child.parent_id = p.id
+            UNION
+            SELECT child.id, child.parent_id
+            FROM spans child
+            JOIN descendants d ON child.parent_id = d.id
+        ),
+        failed_ancestors(id) AS (
+            SELECT d.parent_id
+            FROM descendants d
+            JOIN spans failed ON failed.id = d.id
+            WHERE ${failedSpanSql('failed')}
+            UNION
+            SELECT d.parent_id
+            FROM descendants d
+            JOIN failed_ancestors f ON d.id = f.id
+        )
+    SELECT DISTINCT p.id
+    FROM page p
+    JOIN failed_ancestors f ON f.id = p.id
+`)
 
 export function getSpans({ limit = 50, offset = 0, filters = {} as SpanFilters } = {}) {
     const where: string[] = []
@@ -435,7 +525,7 @@ export function getSpans({ limit = 50, offset = 0, filters = {} as SpanFilters }
 
     if (filters.status) {
         if (filters.status === 'error') {
-            where.push("(status >= 400 OR COALESCE(error, '') != '')")
+            where.push(FAILED_SPAN_SQL)
         } else if (filters.status === 'success') {
             where.push("(COALESCE(status, 0) < 400 AND COALESCE(error, '') = '')")
         }
@@ -443,17 +533,17 @@ export function getSpans({ limit = 50, offset = 0, filters = {} as SpanFilters }
 
     if (filters.q) {
         where.push(
-            '(span_name LIKE $q OR model LIKE $q OR service_name LIKE $q OR request_body LIKE $q OR response_body LIKE $q OR input LIKE $q OR output LIKE $q)',
+            "(span_name LIKE $q ESCAPE '\\' OR model LIKE $q ESCAPE '\\' OR service_name LIKE $q ESCAPE '\\' OR request_body LIKE $q ESCAPE '\\' OR response_body LIKE $q ESCAPE '\\' OR input LIKE $q ESCAPE '\\' OR output LIKE $q ESCAPE '\\')",
         )
-        params.$q = `%${filters.q}%`
+        params.$q = likePattern(filters.q)
     }
 
-    if (filters.date_from) {
+    if (filters.date_from != null) {
         where.push('timestamp >= $date_from')
         params.$date_from = filters.date_from
     }
 
-    if (filters.date_to) {
+    if (filters.date_to != null) {
         where.push('timestamp <= $date_to')
         params.$date_to = filters.date_to
     }
@@ -464,7 +554,7 @@ export function getSpans({ limit = 50, offset = 0, filters = {} as SpanFilters }
     }
 
     if (filters.trace_id) {
-        where.push('trace_id = $trace_id')
+        where.push('COALESCE(trace_id, id) = $trace_id')
         params.$trace_id = filters.trace_id
     }
     if (filters.session_id) {
@@ -485,25 +575,38 @@ export function getSpans({ limit = 50, offset = 0, filters = {} as SpanFilters }
     }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    const stmt = db.query(`
+    const rows = db
+        .query(
+            `
         SELECT
             id, timestamp, duration_ms, provider, model,
             prompt_tokens, completion_tokens, total_tokens,
             estimated_cost, status, error, trace_id, parent_id,
             span_type, span_name, service_name,
-            session_id, conversation_id, agent_name,
-            EXISTS (WITH RECURSIVE descendants(id) AS (
-                SELECT child.id FROM spans child WHERE child.parent_id = spans.id
-                UNION SELECT child.id FROM spans child JOIN descendants d ON child.parent_id = d.id
-            ) SELECT 1 FROM spans failed JOIN descendants d ON failed.id = d.id
-                WHERE failed.status >= 400 OR COALESCE(failed.error, '') != '') AS has_child_error
+            session_id, conversation_id, agent_name
         FROM spans
         ${whereSql}
         ORDER BY timestamp DESC
         LIMIT $limit OFFSET $offset
-    `)
+    `,
+        )
+        .all({ ...params, $limit: limit, $offset: offset }) as Record<string, unknown>[]
 
-    return stmt.all({ ...params, $limit: limit, $offset: offset })
+    if (rows.length === 0) return rows
+
+    const failedParents = new Set(
+        (
+            childErrorsStmt.all({
+                $ids: JSON.stringify(rows.map((row) => row.id)),
+            }) as { id: string }[]
+        ).map((row) => row.id),
+    )
+
+    for (const row of rows) {
+        row.has_child_error = failedParents.has(row.id as string) ? 1 : 0
+    }
+
+    return rows
 }
 
 export function getSpansByTraceId(traceId: string) {
@@ -512,7 +615,7 @@ export function getSpansByTraceId(traceId: string) {
             `
         SELECT *
         FROM spans
-        WHERE trace_id = $traceId
+        WHERE COALESCE(trace_id, id) = $traceId
         ORDER BY timestamp ASC
     `,
         )
@@ -523,7 +626,16 @@ export function getSpanById(id: string) {
     return db.query('SELECT * FROM spans WHERE id = $id').get({ $id: id })
 }
 
-export function getStats() {
+export interface Stats {
+    request_count: number
+    total_tokens: number
+    total_cost: number
+    total_duration_ms: number
+    error_count: number
+    avg_duration_ms: number
+}
+
+export function getStats(): Stats {
     const row = db
         .query(
             `
@@ -532,11 +644,11 @@ export function getStats() {
             COALESCE(SUM(total_tokens), 0) as total_tokens,
             COALESCE(SUM(estimated_cost), 0) as total_cost,
             COALESCE(SUM(duration_ms), 0) as total_duration_ms,
-            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as error_count
+            COALESCE(SUM(CASE WHEN ${FAILED_SPAN_SQL} THEN 1 ELSE 0 END), 0) as error_count
         FROM spans
     `,
         )
-        .get() as Record<string, number>
+        .get() as Omit<Stats, 'avg_duration_ms'>
 
     const avg_duration_ms = row.request_count > 0 ? row.total_duration_ms / row.request_count : 0
 
@@ -544,8 +656,7 @@ export function getStats() {
 }
 
 export function getSpanCount() {
-    const result = db.query('SELECT COUNT(*) as cnt FROM spans').get() as { cnt: number }
-    return result.cnt
+    return (getSpanCountStmt.get() as { span_count: number }).span_count
 }
 
 export interface SessionSummary {
@@ -570,7 +681,17 @@ const SESSION_MEMBERSHIP = `WITH membership AS (
     ) WHERE position = 1
 )`
 
+function buildSessionHaving(q: string) {
+    if (!q) return { havingSql: '', params: {} as Record<string, string> }
+    return {
+        havingSql:
+            "HAVING m.session_id LIKE $q ESCAPE '\\' OR MAX(CASE WHEN t.span_name LIKE $q ESCAPE '\\' OR t.agent_name LIKE $q ESCAPE '\\' OR t.service_name LIKE $q ESCAPE '\\' THEN 1 ELSE 0 END) = 1",
+        params: { $q: likePattern(q) },
+    }
+}
+
 export function getSessions({ limit = 50, offset = 0, q = '' } = {}) {
+    const { havingSql, params } = buildSessionHaving(q)
     return db
         .query(
             `${SESSION_MEMBERSHIP}
@@ -582,11 +703,11 @@ export function getSessions({ limit = 50, offset = 0, q = '' } = {}) {
             MAX(t.agent_name) AS agent_name, MAX(t.service_name) AS service_name
         FROM spans t JOIN membership m ON COALESCE(t.trace_id,t.id) = m.trace_id
         GROUP BY m.session_id
-        HAVING m.session_id LIKE $q OR MAX(CASE WHEN t.span_name LIKE $q OR t.agent_name LIKE $q OR t.service_name LIKE $q THEN 1 ELSE 0 END) = 1
+        ${havingSql}
         ORDER BY last_seen DESC LIMIT $limit OFFSET $offset
     `,
         )
-        .all({ $limit: limit, $offset: offset, $q: `%${q}%` }) as SessionSummary[]
+        .all({ ...params, $limit: limit, $offset: offset }) as SessionSummary[]
 }
 
 export function getSessionTraces(session_id: string) {
@@ -596,11 +717,11 @@ export function getSessionTraces(session_id: string) {
         SELECT m.trace_id, MIN(t.timestamp) AS started_at,
             MAX(t.timestamp + COALESCE(t.duration_ms,0)) AS ended_at,
             COALESCE(SUM(t.estimated_cost),0) AS cost, COALESCE(SUM(t.total_tokens),0) AS tokens,
-            COUNT(*) AS span_count, MAX(CASE WHEN t.status >= 400 OR COALESCE(t.error, '') != '' THEN 1 ELSE 0 END) AS has_error,
-            (SELECT id FROM spans failed WHERE COALESCE(failed.trace_id,failed.id)=m.trace_id AND (failed.status >= 400 OR COALESCE(failed.error, '') != '') ORDER BY timestamp,id LIMIT 1) AS error_span_id,
+            COUNT(*) AS span_count, MAX(CASE WHEN ${failedSpanSql('t')} THEN 1 ELSE 0 END) AS has_error,
+            (SELECT id FROM spans failed WHERE COALESCE(failed.trace_id,failed.id)=m.trace_id AND ${failedSpanSql('failed')} ORDER BY timestamp,id LIMIT 1) AS error_span_id,
             (SELECT span_name FROM spans named WHERE COALESCE(named.trace_id,named.id)=m.trace_id ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END,timestamp,id LIMIT 1) AS name,
             MAX(t.service_name) AS service_name,
-            COALESCE((SELECT id FROM spans root WHERE COALESCE(root.trace_id,root.id)=m.trace_id AND root.parent_id IS NULL ORDER BY timestamp,id LIMIT 1), MIN(t.id)) AS root_span_id
+            (SELECT id FROM spans root WHERE COALESCE(root.trace_id,root.id)=m.trace_id ORDER BY CASE WHEN root.parent_id IS NULL THEN 0 ELSE 1 END,root.timestamp,root.id LIMIT 1) AS root_span_id
         FROM spans t JOIN membership m ON COALESCE(t.trace_id,t.id)=m.trace_id
         WHERE m.session_id=$session_id GROUP BY m.trace_id ORDER BY started_at ASC
     `,
@@ -609,27 +730,33 @@ export function getSessionTraces(session_id: string) {
 }
 
 export function getSessionCount(q = ''): number {
+    const { havingSql, params } = buildSessionHaving(q)
     return (
         db
             .query(
                 `${SESSION_MEMBERSHIP} SELECT COUNT(*) AS cnt FROM (
         SELECT m.session_id FROM spans t JOIN membership m ON COALESCE(t.trace_id,t.id)=m.trace_id
-        GROUP BY m.session_id HAVING m.session_id LIKE $q OR MAX(CASE WHEN t.span_name LIKE $q OR t.agent_name LIKE $q OR t.service_name LIKE $q THEN 1 ELSE 0 END) = 1
+        GROUP BY m.session_id ${havingSql}
     )`,
             )
-            .get({ $q: `%${q}%` }) as { cnt: number }
+            .get(params) as { cnt: number }
     ).cnt
 }
 
 // Log functions
-export function insertLog(log: Log) {
+function encodeLogBody(body: unknown): string | null {
+    if (body == null) return null
+    return typeof body === 'string' ? body : JSON.stringify(body)
+}
+
+function runInsertLog(log: Log) {
     insertLogStmt.run({
         $id: log.id,
         $timestamp: log.timestamp,
-        $observed_timestamp: log.observed_timestamp || null,
-        $severity_number: log.severity_number || null,
+        $observed_timestamp: log.observed_timestamp ?? null,
+        $severity_number: log.severity_number ?? null,
         $severity_text: log.severity_text || null,
-        $body: typeof log.body === 'string' ? log.body : JSON.stringify(log.body || null),
+        $body: encodeLogBody(log.body),
         $trace_id: log.trace_id || null,
         $span_id: log.span_id || null,
         $event_name: log.event_name || null,
@@ -638,16 +765,26 @@ export function insertLog(log: Log) {
         $attributes: JSON.stringify(log.attributes || {}),
         $resource_attributes: JSON.stringify(log.resource_attributes || {}),
     })
-
-    const count = getLogCount()
-    if (count > MAX_LOGS) {
-        deleteLogOverflowStmt.run({ $limit: MAX_LOGS })
-    }
-
-    logSubscriptions.emit(log)
 }
 
-export function getLogs({ limit = 50, offset = 0, filters = {} as LogFilters } = {}) {
+const insertLogsTx = db.transaction((records: Log[]) => {
+    for (const log of records) runInsertLog(log)
+    return pruneLogs()
+})
+
+export function insertLogs(records: Log[]) {
+    if (records.length === 0) return
+    const evicted = insertLogsTx(records)
+    for (const log of records) {
+        if (!evicted.has(log.id)) logSubscriptions.emit(log)
+    }
+}
+
+export function insertLog(log: Log) {
+    insertLogs([log])
+}
+
+function buildLogWhere(filters: Partial<LogFilters> = {}) {
     const where: string[] = []
     const params: Record<string, string | number> = {}
 
@@ -671,27 +808,34 @@ export function getLogs({ limit = 50, offset = 0, filters = {} as LogFilters } =
         params.$severity_min = filters.severity_min
     }
 
-    if (filters.date_from) {
+    if (filters.date_from != null) {
         where.push('timestamp >= $date_from')
         params.$date_from = filters.date_from
     }
 
-    if (filters.date_to) {
+    if (filters.date_to != null) {
         where.push('timestamp <= $date_to')
         params.$date_to = filters.date_to
     }
 
     if (filters.q) {
-        where.push('(body LIKE $q OR attributes LIKE $q)')
-        params.$q = `%${filters.q}%`
+        where.push("(NULLIF(body, 'null') LIKE $q ESCAPE '\\' OR attributes LIKE $q ESCAPE '\\')")
+        params.$q = likePattern(filters.q)
     }
 
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    return {
+        whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+        params,
+    }
+}
+
+export function getLogs({ limit = 50, offset = 0, filters = {} as LogFilters } = {}) {
+    const { whereSql, params } = buildLogWhere(filters)
     const stmt = db.query(`
         SELECT 
             id, timestamp, observed_timestamp,
             severity_number, severity_text,
-            body, trace_id, span_id,
+            NULLIF(body, 'null') AS body, trace_id, span_id,
             event_name, service_name, scope_name,
             attributes, resource_attributes
         FROM logs
@@ -709,6 +853,7 @@ export function getLogById(id: string) {
         unknown
     > | null
     if (log) {
+        if (log.body === 'null') log.body = null
         log.attributes = safeJson(log.attributes, {})
         log.resource_attributes = safeJson(log.resource_attributes, {})
     }
@@ -716,33 +861,19 @@ export function getLogById(id: string) {
 }
 
 export function getLogCount(filters: Partial<LogFilters> = {}) {
-    if (Object.keys(filters).length === 0) {
-        const result = db.query('SELECT COUNT(*) as cnt FROM logs').get() as { cnt: number }
-        return result.cnt
+    const { whereSql, params } = buildLogWhere(filters)
+    if (!whereSql) {
+        return (getLogCountTotalStmt.get() as { log_count: number }).log_count
     }
 
-    const where: string[] = []
-    const params: Record<string, string | number> = {}
-
-    if (filters.service_name) {
-        where.push('service_name = $service_name')
-        params.$service_name = filters.service_name
-    }
-
-    if (filters.event_name) {
-        where.push('event_name = $event_name')
-        params.$event_name = filters.event_name
-    }
-
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    const result = db.query(`SELECT COUNT(*) as cnt FROM logs ${whereSql}`).get({ ...params }) as {
+    const result = db.query(`SELECT COUNT(*) as cnt FROM logs ${whereSql}`).get(params) as {
         cnt: number
     }
     return result.cnt
 }
 
 // Metric functions
-export function insertMetric(metric: Metric) {
+function runInsertMetric(metric: Metric) {
     insertMetricStmt.run({
         $id: metric.id,
         $timestamp: metric.timestamp,
@@ -763,16 +894,26 @@ export function insertMetric(metric: Metric) {
         $time_unix_nano: metric.time_unix_nano ?? null,
         $series_key: metric.series_key ?? null,
     })
-
-    const count = getMetricCount()
-    if (count > MAX_METRICS) {
-        deleteMetricOverflowStmt.run({ $limit: MAX_METRICS })
-    }
-
-    metricSubscriptions.emit(metric)
 }
 
-export function getMetrics({ limit = 50, offset = 0, filters = {} as MetricFilters } = {}) {
+const insertMetricsTx = db.transaction((records: Metric[]) => {
+    for (const metric of records) runInsertMetric(metric)
+    return pruneMetrics()
+})
+
+export function insertMetrics(records: Metric[]) {
+    if (records.length === 0) return
+    const evicted = insertMetricsTx(records)
+    for (const metric of records) {
+        if (!evicted.has(metric.id)) metricSubscriptions.emit(metric)
+    }
+}
+
+export function insertMetric(metric: Metric) {
+    insertMetrics([metric])
+}
+
+function buildMetricWhere(filters: Partial<MetricFilters> = {}) {
     const where: string[] = []
     const params: Record<string, string | number> = {}
 
@@ -791,17 +932,24 @@ export function getMetrics({ limit = 50, offset = 0, filters = {} as MetricFilte
         params.$metric_type = filters.metric_type
     }
 
-    if (filters.date_from) {
+    if (filters.date_from != null) {
         where.push('timestamp >= $date_from')
         params.$date_from = filters.date_from
     }
 
-    if (filters.date_to) {
+    if (filters.date_to != null) {
         where.push('timestamp <= $date_to')
         params.$date_to = filters.date_to
     }
 
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    return {
+        whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+        params,
+    }
+}
+
+export function getMetrics({ limit = 50, offset = 0, filters = {} as MetricFilters } = {}) {
+    const { whereSql, params } = buildMetricWhere(filters)
     const stmt = db.query(`
         SELECT 
             id, timestamp, name, description, unit, metric_type,
@@ -833,40 +981,12 @@ export function getMetricById(id: string) {
 }
 
 export function getMetricCount(filters: Partial<MetricFilters> = {}) {
-    if (Object.keys(filters).length === 0) {
-        const result = db.query('SELECT COUNT(*) as cnt FROM metrics').get() as { cnt: number }
-        return result.cnt
+    const { whereSql, params } = buildMetricWhere(filters)
+    if (!whereSql) {
+        return (getMetricCountTotalStmt.get() as { metric_count: number }).metric_count
     }
 
-    const where: string[] = []
-    const params: Record<string, string | number> = {}
-
-    if (filters.name) {
-        where.push('name = $name')
-        params.$name = filters.name
-    }
-
-    if (filters.service_name) {
-        where.push('service_name = $service_name')
-        params.$service_name = filters.service_name
-    }
-
-    if (filters.metric_type) {
-        where.push('metric_type = $metric_type')
-        params.$metric_type = filters.metric_type
-    }
-    if (filters.date_from != null) {
-        where.push('timestamp >= $date_from')
-        params.$date_from = filters.date_from
-    }
-    if (filters.date_to != null) {
-        where.push('timestamp <= $date_to')
-        params.$date_to = filters.date_to
-    }
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    const result = db
-        .query(`SELECT COUNT(*) as cnt FROM metrics ${whereSql}`)
-        .get({ ...params }) as {
+    const result = db.query(`SELECT COUNT(*) as cnt FROM metrics ${whereSql}`).get(params) as {
         cnt: number
     }
     return result.cnt
@@ -895,17 +1015,7 @@ const metricValues = `
 `
 
 export function getMetricsSummary(filters: MetricFilters = {}) {
-    const where = ['timestamp >= $fromTs', 'timestamp <= $toTs']
-    const params: Record<string, string | number> = {
-        $fromTs: filters.date_from ?? 0,
-        $toTs: filters.date_to ?? Date.now(),
-    }
-    for (const field of ['name', 'service_name', 'metric_type'] as const) {
-        if (filters[field]) {
-            where.push(`${field} = $${field}`)
-            params[`$${field}`] = filters[field]
-        }
-    }
+    const { whereSql, params } = buildMetricWhere(filters)
     return db
         .query(
             `${metricValues}
@@ -918,7 +1028,7 @@ export function getMetricsSummary(filters: MetricFilters = {}) {
             AVG(COALESCE(value_double, value_int)) as avg_value,
             SUM(increment) as sum_value
         FROM metric_values
-        WHERE ${where.join(' AND ')}
+        ${whereSql}
         GROUP BY name, service_name, metric_type, unit
         ORDER BY data_points DESC
     `,
@@ -932,9 +1042,20 @@ export function getTokenUsage() {
             `${metricValues}
         SELECT 
             service_name,
-            json_extract(attributes, '$.model') as model,
-            json_extract(attributes, '$.type') as token_type,
-            SUM(CASE WHEN metric_type = 'sum' THEN increment ELSE value_int END) as total_tokens
+            COALESCE(
+                json_extract(attributes, '$.model'),
+                json_extract(attributes, '$."gen_ai.response.model"'),
+                json_extract(attributes, '$."gen_ai.request.model"')
+            ) as model,
+            COALESCE(
+                json_extract(attributes, '$.type'),
+                json_extract(attributes, '$."gen_ai.token.type"')
+            ) as token_type,
+            SUM(CASE
+                WHEN metric_type = 'sum' THEN increment
+                WHEN metric_type = 'histogram' THEN value_double
+                ELSE COALESCE(value_double, value_int)
+            END) as total_tokens
         FROM metric_values
         WHERE name LIKE '%token%' OR name LIKE '%usage%'
         GROUP BY service_name, model, token_type
@@ -944,20 +1065,23 @@ export function getTokenUsage() {
 }
 
 // Analytics functions
-function formatDateLabel(timestamp: number, interval: string) {
+function formatDateLabel(timestamp: number) {
     const date = new Date(timestamp)
     const year = date.getUTCFullYear()
     const month = String(date.getUTCMonth() + 1).padStart(2, '0')
     const day = String(date.getUTCDate()).padStart(2, '0')
-    if (interval === 'day') {
-        return `${year}-${month}-${day}`
-    }
-    const hour = String(date.getUTCHours()).padStart(2, '0')
-    return `${year}-${month}-${day} ${hour}:00`
+    return `${year}-${month}-${day}`
+}
+
+function clampDays(days: number): number {
+    if (!Number.isFinite(days) || days <= 0) return 0
+    return Math.min(days, MAX_ANALYTICS_DAYS)
 }
 
 export function getCostByService({ days = 30 } = {}) {
-    const fromTs = Date.now() - days * 24 * 60 * 60 * 1000
+    const clampedDays = clampDays(days)
+    if (clampedDays <= 0) return []
+    const fromTs = Date.now() - clampedDays * 24 * 60 * 60 * 1000
 
     return db
         .query(
@@ -981,10 +1105,11 @@ export function getCostByService({ days = 30 } = {}) {
 }
 
 export function getDailyStats({ days = 30 } = {}) {
-    if (days <= 0) return []
+    const clampedDays = clampDays(days)
+    if (clampedDays <= 0) return []
 
     const now = Date.now()
-    const fromTs = now - days * 24 * 60 * 60 * 1000
+    const fromTs = now - clampedDays * 24 * 60 * 60 * 1000
     const bucketSize = 24 * 60 * 60 * 1000
 
     const data = db
@@ -1019,7 +1144,7 @@ export function getDailyStats({ days = 30 } = {}) {
         } else {
             result.push({
                 bucket,
-                date: formatDateLabel(bucket, 'day'),
+                date: formatDateLabel(bucket),
                 tokens: 0,
                 prompt_tokens: 0,
                 completion_tokens: 0,
@@ -1035,8 +1160,6 @@ export function getDailyStats({ days = 30 } = {}) {
 export function close() {
     db.close()
 }
-
-// Export constants
 
 export function getServices() {
     return (
@@ -1098,7 +1221,7 @@ export function getModelAggregates({
             `
         SELECT
             model,
-            provider,
+            MAX(provider) AS provider,
             COUNT(*) AS request_count,
             COALESCE(SUM(total_tokens), 0) AS total_tokens,
             COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,

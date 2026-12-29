@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
+import { test, expect, captureEvidence, type APIRequestContext } from './fixtures'
 
 async function seedTree(request: APIRequestContext) {
     const traceId = crypto.randomUUID().replaceAll('-', '')
@@ -83,10 +83,7 @@ async function seedTree(request: APIRequestContext) {
 }
 
 for (const width of [1440, 1000, 390]) {
-    test(`nested tree, timing and bounded detail at ${width}px`, async ({
-        page,
-        request,
-    }, testInfo) => {
+    test(`nested tree, timing and bounded detail at ${width}px`, async ({ page, request }) => {
         await page.setViewportSize({ width, height: 900 })
         const { ids, names } = await seedTree(request)
         await page.goto('/#traces')
@@ -121,10 +118,10 @@ for (const width of [1440, 1000, 390]) {
             expect(bounds.height).toBeLessThanOrEqual(bounds.viewport.height)
             expect(bounds.bottom).toBeLessThanOrEqual(bounds.viewport.height)
         }).toPass()
-        await page.screenshot({ path: testInfo.outputPath(`trace-${width}-light.png`) })
+        await captureEvidence(page, `trace-${width}-light.png`)
         await page.getByTestId('theme-toggle').click()
         await expect(page.locator('body')).toHaveCSS('color', 'rgb(250, 250, 250)')
-        await page.screenshot({ path: testInfo.outputPath(`trace-${width}-dark.png`) })
+        await captureEvidence(page, `trace-${width}-dark.png`)
 
         // Switching traces must discard the old descendants and selection.
         await page.getByRole('button', { name: 'Back to list', exact: false }).click()
@@ -137,17 +134,18 @@ for (const width of [1440, 1000, 390]) {
 
 test('every tab keeps scrolling inside its panels', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
-    for (const tab of [
-        'timeline',
-        'traces',
-        'logs',
-        'metrics',
-        'models',
-        'analytics',
-        'sessions',
-    ]) {
+    const ready: Record<string, string> = {
+        timeline: '.timeline-item',
+        traces: '[data-testid="trace-row"]',
+        logs: '[data-testid="log-row"]',
+        metrics: '.metric-row',
+        models: '.model-card',
+        analytics: '[data-testid="daily-summary-table"] tbody tr',
+        sessions: '.sessions-table, .sessions-tab .empty-state',
+    }
+    for (const [tab, selector] of Object.entries(ready)) {
         await page.goto(`/#${tab}`)
-        await page.waitForLoadState('networkidle')
+        await expect(page.locator(selector).first()).toBeVisible()
         const bounds = await page.evaluate(() => ({
             height: document.documentElement.scrollHeight,
             width: document.documentElement.scrollWidth,

@@ -18,6 +18,16 @@ export interface ProviderTarget {
     protocol: string
 }
 
+export class ProviderRequestError extends Error {
+    readonly status: number
+
+    constructor(message: string, status = 400) {
+        super(message)
+        this.name = 'ProviderRequestError'
+        this.status = status
+    }
+}
+
 /**
  * Unified token usage shape returned by extractUsage across all providers.
  * Additional provider-specific fields (e.g., Anthropic cache metrics) may be

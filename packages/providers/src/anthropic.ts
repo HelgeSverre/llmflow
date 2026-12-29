@@ -15,6 +15,36 @@ interface AnthropicUsage {
     [key: string]: unknown
 }
 
+function extractSystemText(content: unknown): string {
+    if (typeof content === 'string') return content
+    if (Array.isArray(content)) {
+        return content
+            .map((part) => {
+                if (typeof part === 'string') return part
+                if (part && typeof part === 'object' && 'text' in part) {
+                    const text = (part as { text?: unknown }).text
+                    return typeof text === 'string' ? text : ''
+                }
+                return ''
+            })
+            .filter(Boolean)
+            .join('\n')
+    }
+    return content == null ? '' : String(content)
+}
+
+function parseToolArguments(raw: string | undefined): Record<string, unknown> {
+    if (!raw) return {}
+    try {
+        const parsed = JSON.parse(raw)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : { value: parsed }
+    } catch {
+        return { _raw: raw }
+    }
+}
+
 /**
  * Anthropic Claude provider.
  * Handles request/response transformation and different streaming format.
@@ -84,7 +114,10 @@ export class AnthropicProvider extends BaseProvider {
         const otherMessages = b.messages.filter((m) => m.role !== 'system')
 
         if (systemMessages.length > 0) {
-            transformed.system = systemMessages.map((m) => m.content).join('\n')
+            transformed.system = systemMessages
+                .map((m) => extractSystemText(m.content))
+                .filter(Boolean)
+                .join('\n')
         }
 
         // Transform messages (Anthropic expects role to be 'user' or 'assistant')
@@ -100,7 +133,7 @@ export class AnthropicProvider extends BaseProvider {
                                 type: 'tool_use',
                                 id: tool.id,
                                 name: tool.function.name,
-                                input: JSON.parse(tool.function.arguments || '{}'),
+                                input: parseToolArguments(tool.function.arguments),
                             })),
                         ]
                       : msg.content,

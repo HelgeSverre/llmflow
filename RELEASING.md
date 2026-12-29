@@ -87,10 +87,13 @@ Set these in the repository settings (Settings → Secrets and variables → Act
 
 ## First release after the 2026 cleanup
 
-Published artifacts drifted before this flow existed: npm has 0.3.1, 0.3.2 and 0.4.1; git tags stop
-at v0.3.2; GitHub's Latest release is v0.2.2; Docker tags mix `0.4.1` and `v0.3.2`; and
-`release-notes/v0.4.0.md` was never published. Version 0.4.1 is taken on npm, so the next release
-is 0.4.2 or later (0.5.0 fits the breaking API renames in `UNRELEASED.md`). After it, confirm:
+Published artifacts drifted before this flow existed: npm has 0.3.1, 0.3.2 and 0.4.1; pushed git
+tags stopped at v0.3.2; GitHub's Latest release is v0.2.2; Docker tags mix `0.4.1` and `v0.3.2`;
+and `release-notes/v0.4.0.md` was never published. Version 0.4.1 is taken on npm, so `0.5.0` was
+prepared for the breaking API renames: both package manifests are at `0.5.0`,
+`release-notes/v0.5.0.md` is committed, and the annotated tag `v0.5.0` exists locally,
+pending npm trusted-publisher setup (and initial `llmflow-sdk` publish) plus Docker Hub secrets.
+Once published, confirm:
 
 - `npm view llmflow version` and `npm view llmflow-sdk version` show the new version, and the
   README screenshot renders on npmjs.com;

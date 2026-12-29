@@ -69,7 +69,8 @@ reported in the OTLP `partialSuccess` response.
 
 ### SDK spans
 
-`llmflow-sdk` (`packages/sdk`) posts finished spans to `POST /api/spans`. Its
+`llmflow-sdk` (`packages/sdk`) posts finished spans to `POST /api/spans` (capped at 4 MiB; cost is
+calculated when a model and token counts are present and `estimated_cost` is omitted). Its
 `currentTraceHeaders()` and `wrapOpenAI()` put `x-trace-id` and `x-parent-id` on LLM calls, and
 the proxy stores those calls as children of the SDK span.
 
@@ -120,14 +121,14 @@ and adds CORS headers to every response.
 `/ws` accepts connections from trusted origins only (`apps/server/src/websocket-origin.ts`). The
 server ignores client messages and sends JSON objects with a `type` and `payload`:
 
-| `type`         | When                                         | `payload`                        |
-| -------------- | -------------------------------------------- | -------------------------------- |
-| `hello`        | On connect                                   | None; the message carries `time` |
-| `new_span`     | Every stored span                            | Span summary (`spanSummary`)     |
-| `new_trace`    | A stored span without a parent               | Span summary                     |
-| `stats_update` | After a stored span, at most once per second | Same object as `GET /api/stats`  |
-| `new_log`      | Every stored log                             | Log summary (`logSummary`)       |
-| `new_metric`   | Every stored data point                      | Metric summary (`metricSummary`) |
+| `type`         | When                                                                                            | `payload`                        |
+| -------------- | ----------------------------------------------------------------------------------------------- | -------------------------------- |
+| `hello`        | On connect                                                                                      | None; the message carries `time` |
+| `new_span`     | Every stored span                                                                               | Span summary (`spanSummary`)     |
+| `new_trace`    | A stored span without a parent                                                                  | Span summary                     |
+| `stats_update` | After a stored span, throttled to at most once per second (with a trailing update after bursts) | Same object as `GET /api/stats`  |
+| `new_log`      | Every stored log                                                                                | Log summary (`logSummary`)       |
+| `new_metric`   | Every stored data point                                                                         | Metric summary (`metricSummary`) |
 
 ## Storage
 
@@ -192,6 +193,8 @@ erDiagram
     retention_counts {
         integer id PK
         integer span_count
+        integer log_count
+        integer metric_count
     }
     schema_migrations {
         integer version PK
@@ -202,12 +205,13 @@ erDiagram
     logs }o--o| spans : "trace_id, span_id"
 ```
 
-- A span's trace is `COALESCE(trace_id, id)`. Triggers on `spans` keep `trace_groups` (spans per
-  trace, newest timestamp) and `retention_counts` up to date.
+- A span's trace is `COALESCE(trace_id, id)`. Triggers on `spans`, `logs` and `metrics` keep
+  `trace_groups` (spans per trace, newest timestamp) and `retention_counts` (`span_count`,
+  `log_count`, `metric_count`) up to date.
 - **Retention.** Beyond `MAX_SPANS` rows, whole traces are deleted oldest-latest-span first and
   recorded in `evicted_traces` (the newest `MAX_SPANS` markers are kept), which marks late-arriving
-  spans of an evicted trace as partial. Logs and metrics are trimmed to `MAX_LOGS` and
-  `MAX_METRICS`.
+  spans of an evicted trace as partial. Logs and metrics evict only the oldest excess rows beyond
+  `MAX_LOGS` and `MAX_METRICS` using `retention_counts`.
 - **Migrations.** `packages/db/src/migrations.ts` is the only schema mechanism: it creates the
   original baseline tables if missing, then applies numbered steps not yet recorded in
   `schema_migrations`. New and existing databases take the same path; steps are appended, never
@@ -263,12 +267,12 @@ dev scripts can set variables before importing a module.
 ## Build and packaging
 
 `bun run build` (`apps/server/scripts/build.ts`) builds the dashboard and bundles `src/server.ts`
-with its workspace dependencies into `apps/server/dist/server.js` (linked source map), copying the
-dashboard to `dist/public/`. Bundled pricing is embedded in the bundle. The npm package
-contains `bin/`, `dist/`, `README.md` and `LICENSE`; `bin/llmflow.js` runs on Node and starts
-`dist/server.js` (or `src/server.ts` in a checkout) with Bun. `bun run test:package` packs and
-checks both the `llmflow` and `llmflow-sdk` tarballs. The Docker image builds the same layout from
-source.
+with its workspace dependencies into a minified `apps/server/dist/server.js` (with a linked source
+map), copying the dashboard to `dist/public/`. Bundled pricing is embedded in the bundle. The npm
+package contains `bin/`, `dist/`, `README.md` and `LICENSE`; `bin/llmflow.js` runs on Node and
+starts `dist/server.js` (or `src/server.ts` in a checkout) with Bun. `bun run test:package` packs
+and checks both the `llmflow` and `llmflow-sdk` tarballs. The Docker image builds the same layout
+from source on Alpine (`oven/bun:<version>-alpine`) with no runtime `RUN` layer.
 
 ## Vocabulary
 

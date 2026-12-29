@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
+import { test, expect, type APIRequestContext } from './fixtures'
 
 async function sendLog(request: APIRequestContext, service: string, body: string, severity = 17) {
     const response = await request.post('/v1/logs', {
@@ -146,13 +146,17 @@ test('Timeline details show failed requests and Retry recovers without stale err
     })
     await page.route(`**/api/spans/${id}`, async (route) => {
         await gate
-        await route.abort()
+        await route.abort().catch(() => {})
     })
+    const failedRequest = page.waitForEvent('requestfailed', (req) =>
+        req.url().includes(`/api/spans/${id}`),
+    )
     await page.getByRole('button', { name: new RegExp(name) }).click()
     await page.getByRole('button', { name: new RegExp(otherName) }).click()
     await expect(page.getByTestId('timeline-detail-title')).toHaveText(otherName)
     await expect(page.getByRole('button', { name: 'attributes', exact: true })).toBeVisible()
     release()
-    await page.waitForLoadState('networkidle')
+    await failedRequest
+    await expect(page.getByTestId('timeline-detail-title')).toHaveText(otherName)
     await expect(page.getByRole('alert')).toHaveCount(0)
 })

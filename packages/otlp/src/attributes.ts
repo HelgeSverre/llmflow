@@ -1,22 +1,36 @@
 import { DEFAULT_SERVICE_NAME } from '@llmflow/shared/config'
 import type { AnyValue, Attributes, KeyValue } from './types'
 
-export function extractAnyValue(value: AnyValue | undefined): unknown {
+export interface ExtractValueOptions {
+    intAsString?: boolean
+}
+
+export function extractAnyValue(
+    value: AnyValue | undefined,
+    options?: ExtractValueOptions,
+): unknown {
     if (!value) return null
     if (value.stringValue !== undefined) return value.stringValue
-    if (value.intValue !== undefined) return Number(value.intValue)
+    if (value.intValue !== undefined)
+        return options?.intAsString ? String(value.intValue) : Number(value.intValue)
     if (value.doubleValue !== undefined) return value.doubleValue
     if (value.boolValue !== undefined) return value.boolValue
     if (value.bytesValue !== undefined) return value.bytesValue
-    if (value.arrayValue) return (value.arrayValue.values || []).map(extractAnyValue)
-    if (value.kvlistValue) return extractAttributes(value.kvlistValue.values)
+    if (value.arrayValue)
+        return (value.arrayValue.values || []).map((item) => extractAnyValue(item, options))
+    if (value.kvlistValue) return extractAttributes(value.kvlistValue.values, options)
     return null
 }
 
-export function extractAttributes(attrs: KeyValue[] | undefined): Attributes {
+export function extractAttributes(
+    attrs: KeyValue[] | undefined,
+    options?: ExtractValueOptions,
+): Attributes {
     if (!Array.isArray(attrs)) return {}
     return Object.fromEntries(
-        attrs.filter((attr) => attr?.value).map(({ key, value }) => [key, extractAnyValue(value)]),
+        attrs
+            .filter((attr) => attr?.value)
+            .map(({ key, value }) => [key, extractAnyValue(value, options)]),
     )
 }
 

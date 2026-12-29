@@ -155,3 +155,29 @@ test('Cohere sends exactly one DONE even when its upstream also sends a terminat
     expect(output.match(/data: \[DONE\]/g)).toHaveLength(1)
     expect(output).toEndWith('data: [DONE]\n\n')
 })
+
+test('trailing SSE frames starting with event: or multi-line data: are not dropped on EOF', () => {
+    const encoder = new TextEncoder()
+    const anthropic = new StreamSession('anthropic', 'claude', 'eof-event')
+    anthropic.push(
+        encoder.encode(
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n' +
+                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":19}}',
+        ),
+        true,
+    )
+    expect(anthropic.content).toBe('hi')
+    expect(anthropic.usage.completion_tokens).toBe(19)
+    expect(anthropic.finishReason).toBe('stop')
+
+    const multiline = new StreamSession('openai', 'gpt-4o', 'eof-multiline')
+    multiline.push(
+        encoder.encode(
+            'event: response.output_text.delta\n' +
+                'data: {"type":"response.output_text.delta",\n' +
+                'data: "delta":"tail"}',
+        ),
+        true,
+    )
+    expect(multiline.content).toBe('tail')
+})

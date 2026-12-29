@@ -111,66 +111,64 @@ async function websocket(url: string) {
     })
 }
 
-test.skipIf(!Bun.which('just'))(
-    'just dev falls back for every occupied port and wires API, WebSocket, demo and status',
-    async () => {
-        const f = await fixture()
-        try {
-            const run = f.launch(['just', 'dev'])
-            const records = await f.ready(run, ['backend', 'frontend'])
-            const backend = records.find((r: any) => r.kind === 'backend')
-            const frontend = records.find((r: any) => r.kind === 'frontend')
-            for (const url of [backend.url, backend.proxy, frontend.url])
-                expect(f.blockers.some((b) => String(b.port) === new URL(url).port)).toBe(false)
-            expect(await (await fetch(frontend.url)).text()).toContain('/@vite/client')
-            expect((await fetch(frontend.url + '/src/main.ts')).ok).toBe(true)
-            expect((await fetch(frontend.url + '/api/health')).ok).toBe(true)
-            expect(await (await fetch(backend.proxy + '/health')).json()).toMatchObject({
-                port: Number(new URL(backend.proxy).port),
-            })
-            await websocket(frontend.url)
-            for (const command of ['demo', 'demo-many']) {
-                const demo = f.launch(['just', command])
-                await waitFor(
-                    () => demo.child.exitCode !== null,
-                    `${command} did not finish`,
-                    45000,
-                )
-                expect(demo.child.exitCode).toBe(0)
-            }
-            expect(
-                ((await (await fetch(backend.url + '/api/spans')).json()) as unknown[]).length,
-            ).toBeGreaterThan(0)
-            const status = f.launch(['just', 'status'])
-            await waitFor(() => status.child.exitCode !== null, 'status did not finish')
-            expect(status.output()).toContain(backend.url)
-            expect(status.output()).toContain(frontend.url)
-            await f.stop(run.child, 'SIGINT')
-            await waitFor(async () => {
-                try {
-                    await fetch(backend.url + '/api/health')
-                    return false
-                } catch {
-                    return true
-                }
-            }, 'Backend listener leaked')
-            await waitFor(async () => {
-                try {
-                    await fetch(frontend.url)
-                    return false
-                } catch {
-                    return true
-                }
-            }, 'Frontend listener leaked')
-            await waitFor(() => f.records().length === 0, 'Discovery records leaked')
-            for (const blocker of f.blockers)
-                expect(await (await fetch(blocker.url)).text()).toBe('unrelated listener')
-        } finally {
-            await f.cleanup()
+test('dev falls back for every occupied port and wires API, WebSocket, demo and status', async () => {
+    const f = await fixture()
+    try {
+        const run = f.launch(['bun', 'run', 'dev'])
+        const records = await f.ready(run, ['backend', 'frontend'])
+        const backend = records.find((r: any) => r.kind === 'backend')
+        const frontend = records.find((r: any) => r.kind === 'frontend')
+        for (const url of [backend.url, backend.proxy, frontend.url])
+            expect(f.blockers.some((b) => String(b.port) === new URL(url).port)).toBe(false)
+        expect(await (await fetch(frontend.url)).text()).toContain('/@vite/client')
+        expect((await fetch(frontend.url + '/src/main.ts')).ok).toBe(true)
+        expect((await fetch(frontend.url + '/api/health')).ok).toBe(true)
+        expect(await (await fetch(backend.proxy + '/health')).json()).toMatchObject({
+            port: Number(new URL(backend.proxy).port),
+        })
+        await websocket(frontend.url)
+        for (const [command, expectedScenarios] of [
+            ['demo', '7 scenarios'],
+            ['demo:many', '140 scenarios'],
+        ] as const) {
+            const demo = f.launch(['bun', 'run', command, '--', '--delay=0'])
+            await waitFor(() => demo.child.exitCode !== null, `${command} did not finish`, 45000)
+            expect(demo.child.exitCode).toBe(0)
+            expect(demo.output()).toContain(expectedScenarios)
         }
-    },
-    90000,
-)
+        expect(
+            ((await (await fetch(backend.url + '/api/spans')).json()) as unknown[]).length,
+        ).toBeGreaterThan(0)
+        const status = f.launch(
+            Bun.which('just') ? ['just', 'status'] : ['bun', 'run', 'dev:status'],
+        )
+        await waitFor(() => status.child.exitCode !== null, 'status did not finish')
+        expect(status.output()).toContain(backend.url)
+        expect(status.output()).toContain(frontend.url)
+        await f.stop(run.child, 'SIGINT')
+        await waitFor(async () => {
+            try {
+                await fetch(backend.url + '/api/health')
+                return false
+            } catch {
+                return true
+            }
+        }, 'Backend listener leaked')
+        await waitFor(async () => {
+            try {
+                await fetch(frontend.url)
+                return false
+            } catch {
+                return true
+            }
+        }, 'Frontend listener leaked')
+        await waitFor(() => f.records().length === 0, 'Discovery records leaked')
+        for (const blocker of f.blockers)
+            expect(await (await fetch(blocker.url)).text()).toBe('unrelated listener')
+    } finally {
+        await f.cleanup()
+    }
+}, 90000)
 
 test.skipIf(!Bun.which('just'))(
     'split dev recipes follow backend restarts and reject stale discovery records',
@@ -249,3 +247,17 @@ for (const [name, overrides, message] of [
             await f.cleanup()
         }
     }, 20000)
+
+test('demo rejects invalid --count and --delay flags with non-zero exit', async () => {
+    const script = path.join(root, 'apps/server/scripts/demo.ts')
+    for (const flag of ['--count=0', '--count=abc', '--count=-2', '--delay=-1', '--delay=nope']) {
+        const child = Bun.spawn([process.execPath, script, flag], {
+            cwd: root,
+            stdout: 'pipe',
+            stderr: 'pipe',
+        })
+        const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+        expect(code).not.toBe(0)
+        expect(stderr).toContain('Invalid')
+    }
+})

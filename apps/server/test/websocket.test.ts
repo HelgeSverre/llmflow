@@ -118,9 +118,21 @@ test('a child span broadcasts new_span but no new_trace', async () => {
     })
     const span = await client.waitFor((m) => m.type === 'new_span' && m.payload?.id === id)
     expect(span?.payload?.span_type).toBe('tool')
-    expect(await client.waitFor((m) => m.type === 'new_trace' && m.payload?.id === id, 500)).toBe(
-        undefined,
-    )
+    // WebSocket frames arrive in order; once a subsequent root span's new_trace arrives,
+    // any new_trace for the child span would already be buffered.
+    const sentinelId = crypto.randomUUID()
+    await insertSpan({
+        id: sentinelId,
+        trace_id: crypto.randomUUID(),
+        parent_id: null,
+        span_type: 'llm',
+        span_name: 'ws-sentinel-root',
+        duration_ms: 10,
+    })
+    expect(
+        await client.waitFor((m) => m.type === 'new_trace' && m.payload?.id === sentinelId),
+    ).toBeDefined()
+    expect(client.messages.some((m) => m.type === 'new_trace' && m.payload?.id === id)).toBe(false)
     client.socket.close()
 })
 

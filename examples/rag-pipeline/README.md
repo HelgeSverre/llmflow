@@ -37,6 +37,7 @@ agent-task (trace)
 1. Start LLMFlow from the project root:
 
    ```bash
+   bun run build
    bun run start
    ```
 
@@ -142,13 +143,14 @@ await openai.chat.completions.create({
 
 | Type        | Use Case                          |
 | ----------- | --------------------------------- |
-| `trace`     | Root span (auto-set by `trace()`) |
 | `llm`       | LLM API calls (auto-set by proxy) |
 | `agent`     | Agent execution steps             |
 | `chain`     | Chain/pipeline steps              |
 | `tool`      | Tool/function calls               |
 | `retrieval` | Vector search, document lookup    |
 | `embedding` | Embedding generation              |
+| `workflow`  | Workflow orchestration steps      |
+| `custom`    | Anything else                     |
 
 ## Viewing Traces
 

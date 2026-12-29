@@ -1,6 +1,7 @@
-import { createLoadState } from '$lib/load-state.svelte'
+import { createLoader, createLoadState } from '$lib/load-state.svelte'
 import { api } from '$lib/api/client'
-import { onMessage } from './websocket.svelte'
+import { getDateRange } from '$lib/utils/format'
+import { onLiveEvents } from './live'
 import { tabState } from './tabs.svelte'
 import type { TraceTree, TraceTreeSpan } from '$lib/trace/tree'
 
@@ -44,6 +45,12 @@ export interface TraceDetail {
   partial?: boolean
 }
 
+export interface SelectedTrace {
+  spans: TraceTreeSpan[]
+  partial?: boolean
+  trace?: TraceTree['trace']
+}
+
 export interface TraceFilters {
   q: string
   model: string
@@ -60,7 +67,7 @@ export interface TraceFilterOptions {
 
 export const traces = $state<Trace[]>([])
 export const selectedTraceId = $state<{ value: string | null }>({ value: null })
-export const selectedTrace = $state<{ value: TraceDetail | null }>({ value: null })
+export const selectedTrace = $state<{ value: SelectedTrace | null }>({ value: null })
 export const traceFilters = $state<TraceFilters>({
   q: '',
   model: '',
@@ -72,59 +79,34 @@ export const filterOptions = $state<TraceFilterOptions>({
   models: [],
 })
 
-function getDateRange(range: string): number | null {
-  if (!range) return null
-  const now = Date.now()
-  const hour = 60 * 60 * 1000
-  const day = 24 * hour
-
-  switch (range) {
-    case '1h':
-      return now - hour
-    case '24h':
-      return now - day
-    case '7d':
-      return now - 7 * day
-    default:
-      return null
-  }
-}
-
-let listGeneration = 0
-
 export const tracesState = createLoadState()
+const listLoader = createLoader(tracesState, 'Could not load traces.')
 
 export async function loadTraces() {
-  const generation = ++listGeneration
-  if (tabState.current !== 'traces') return
+  await listLoader.run(
+    (signal) => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (traceFilters.q) params.set('q', traceFilters.q)
+      if (traceFilters.model) params.set('model', traceFilters.model)
+      if (traceFilters.status) params.set('status', traceFilters.status)
 
-  tracesState.loading = true
-  try {
-    const params = new URLSearchParams({ limit: '50' })
-    if (traceFilters.q) params.set('q', traceFilters.q)
-    if (traceFilters.model) params.set('model', traceFilters.model)
-    if (traceFilters.status) params.set('status', traceFilters.status)
+      const from =
+        traceFilters.dateRange === 'custom'
+          ? traceFilters.dateFrom
+          : getDateRange(traceFilters.dateRange)
+      if (traceFilters.service_name) params.set('service_name', traceFilters.service_name)
+      if (traceFilters.dateRange === 'custom' && traceFilters.dateTo)
+        params.set('date_to', String(traceFilters.dateTo))
+      if (from) params.set('date_from', String(from))
 
-    const from =
-      traceFilters.dateRange === 'custom'
-        ? traceFilters.dateFrom
-        : getDateRange(traceFilters.dateRange)
-    if (traceFilters.service_name) params.set('service_name', traceFilters.service_name)
-    if (traceFilters.dateRange === 'custom' && traceFilters.dateTo)
-      params.set('date_to', String(traceFilters.dateTo))
-    if (from) params.set('date_from', String(from))
-
-    const data = await api.get<Trace[]>(`/api/spans?${params}`)
-    if (generation !== listGeneration || tabState.current !== 'traces') return
-    traces.length = 0
-    traces.push(...(data || []))
-    tracesState.loaded = true
-    tracesState.error = ''
-  } catch (e) {
-    if (generation === listGeneration) tracesState.error = 'Could not load traces.'
-  } finally {
-    if (generation === listGeneration) tracesState.loading = false
-  }
+      return api.get<Trace[]>(`/api/spans?${params}`, { signal })
+    },
+    (data) => {
+      traces.length = 0
+      traces.push(...(data || []))
+    },
+    { guard: () => tabState.current === 'traces' },
+  )
 }
 
 export async function loadFilterOptions() {
@@ -136,37 +118,37 @@ export async function loadFilterOptions() {
   }
 }
 
-let selectionGeneration = 0
-
 export const tracesDetailState = createLoadState()
+const detailLoader = createLoader(tracesDetailState, 'Could not load this trace.')
 
 export async function selectTrace(id: string) {
-  const generation = ++selectionGeneration
+  const isSameTrace = selectedTraceId.value === id && selectedTrace.value !== null
   selectedTraceId.value = id
-  selectedTrace.value = null
-  tracesDetailState.loading = true
-  tracesDetailState.loaded = false
-  tracesDetailState.error = ''
-  try {
-    const [detail, tree] = await Promise.all([
-      api.get<TraceDetail>(`/api/spans/${id}`),
-      api.get<TraceTree>(`/api/spans/${id}/tree`),
-    ])
-    if (selectionGeneration !== generation) return
-    selectedTrace.value = { ...detail, spans: tree.spans, partial: tree.trace?.partial }
-    tracesDetailState.loaded = true
-  } catch (e) {
-    if (selectionGeneration === generation) tracesDetailState.error = 'Could not load this trace.'
-    if (selectionGeneration === generation) selectedTrace.value = null
-  } finally {
-    if (selectionGeneration === generation) tracesDetailState.loading = false
-  }
+  if (!isSameTrace) selectedTrace.value = null
+  await detailLoader.run(
+    (signal) => api.get<TraceTree>(`/api/spans/${encodeURIComponent(id)}/tree`, { signal }),
+    (tree) => {
+      selectedTrace.value = {
+        spans: tree.spans || [],
+        partial: tree.trace?.partial,
+        trace: tree.trace,
+      }
+    },
+    {
+      resetOnStart: !isSameTrace,
+      onError: () => {
+        if (!isSameTrace) selectedTrace.value = null
+      },
+    },
+  )
 }
 
 export function clearSelection() {
-  selectionGeneration++
+  detailLoader.cancel()
   selectedTraceId.value = null
   selectedTrace.value = null
+  tracesDetailState.loaded = false
+  tracesDetailState.error = ''
 }
 
 export function clearFilters() {
@@ -177,24 +159,21 @@ export function clearFilters() {
   traceFilters.service_name = ''
   traceFilters.dateFrom = undefined
   traceFilters.dateTo = undefined
-  loadTraces()
+  void loadTraces()
 }
 
 export function initTracesSync() {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const unsubscribe = onMessage((msg) => {
-    if ((msg.type === 'new_trace' || msg.type === 'new_span') && tabState.current === 'traces') {
-      // Summaries lack searchable bodies. Reload the authoritative filtered query.
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        void loadTraces()
-      }, 100)
-    }
-  })
-  return () => {
-    unsubscribe()
-    clearTimeout(timer)
-    listGeneration++
-  }
+  // Summaries lack searchable bodies. Reload the authoritative filtered query.
+  return onLiveEvents(
+    'traces',
+    ['new_trace', 'new_span'],
+    100,
+    () => {
+      void loadTraces()
+    },
+    () => {
+      listLoader.cancel()
+      detailLoader.cancel()
+    },
+  )
 }

@@ -11,5 +11,3 @@ Labels are Backlog task labels (`-l` on create, `--add-label` / `--remove-label`
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
-
-Edit the right-hand column to match whatever vocabulary you actually use.

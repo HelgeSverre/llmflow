@@ -17,6 +17,7 @@ LangChain is configured to send OpenAI API calls through the LLMFlow proxy at `h
 
    ```bash
    bun install
+   bun run build
    bun run start
    ```
 
@@ -47,7 +48,7 @@ import { ChatOpenAI } from '@langchain/openai'
 
 // Configure LangChain to use LLMFlow proxy
 const model = new ChatOpenAI({
-  modelName: 'gpt-4o-mini',
+  model: 'gpt-4o-mini',
   temperature: 0.7,
   configuration: {
     baseURL: 'http://127.0.0.1:8080/v1',

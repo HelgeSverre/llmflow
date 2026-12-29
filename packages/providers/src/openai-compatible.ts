@@ -6,6 +6,7 @@ export interface OpenAICompatibleConfig {
     hostname: string
     port?: number
     basePath?: string
+    stripV1?: boolean
     extraHeaders?: Record<string, string>
 }
 
@@ -15,6 +16,7 @@ export interface OpenAICompatibleConfig {
  */
 export class OpenAICompatibleProvider extends BaseProvider {
     basePath: string
+    stripV1: boolean
     extraHeaders: Record<string, string>
 
     constructor(config: OpenAICompatibleConfig) {
@@ -24,11 +26,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
         this.hostname = config.hostname
         this.port = config.port || 443
         this.basePath = config.basePath || ''
+        this.stripV1 = config.stripV1 ?? false
         this.extraHeaders = config.extraHeaders || {}
     }
 
     override getTarget(req: ProviderRequest): ProviderTarget {
-        return { ...this.passthroughTarget(req), path: this.basePath + req.path }
+        const path =
+            this.stripV1 && (req.path === '/v1' || req.path.startsWith('/v1/'))
+                ? req.path.slice(3) || '/'
+                : req.path
+        return { ...this.passthroughTarget(req), path: this.basePath + path }
     }
 
     override transformRequestHeaders(
@@ -62,7 +69,8 @@ export const PerplexityProvider = new OpenAICompatibleProvider({
     name: 'perplexity',
     displayName: 'Perplexity',
     hostname: 'api.perplexity.ai',
-    basePath: '', // No /v1 prefix for perplexity
+    basePath: '',
+    stripV1: true,
 })
 
 export const OpenRouterProvider = new OpenAICompatibleProvider({

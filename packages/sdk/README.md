@@ -42,10 +42,10 @@ const answer = await trace('answer-question', async () => {
 
 ### `trace(name, fn, options?)`
 
-Runs `fn` as the root span of a new trace (span type `trace`) and returns its result. Spans
-created inside `fn` become its children. `options` accepts the fields of
-[`SpanOptions`](#spanoptions) except that `type`, `name` and `traceId` are set for you unless you
-override them.
+Runs `fn` as the root span of a new trace (span type `trace`, `parentId: null` even when nested
+inside another span or trace) and returns its result. Spans created inside `fn` become its children.
+`options` accepts the fields of [`SpanOptions`](#spanoptions) except that `type`, `name` and
+`traceId` are set for you unless you override them.
 
 ```js
 await trace('nightly-report', () => buildReport(), { tags: ['cron'], serviceName: 'reports' })
@@ -73,8 +73,9 @@ await span(
 ```
 
 When `fn` settles, the span is sent to LLMFlow with its duration, the returned value as
-output (primitives are wrapped as `{ result }`), and status `200`. If `fn` throws, the span is
-sent with status `500` and the error message, and the error is rethrown.
+output (`undefined` is recorded as `null`; other primitives are wrapped as `{ result }`, and
+circular references or `BigInt` values are serialized safely), and status `200`. If `fn` throws,
+the span is sent with status `500` and the error message, and the error is rethrown.
 
 ### `SpanOptions`
 
@@ -115,13 +116,19 @@ headers with LLM calls that go through the LLMFlow proxy to attach them to the s
 
 ### `wrapOpenAI(client)`
 
-Patches an OpenAI client so every `client.chat.completions.create()` call sends
-`currentTraceHeaders()`. Returns the same client.
+Patches an OpenAI client so every `client.chat.completions.create()` and `client.responses.create()`
+call (when present) sends `currentTraceHeaders()`, preserving caller headers whether passed as a
+plain object or a `Headers` instance. Returns the same client.
 
 ```js
 const openai = wrapOpenAI(new OpenAI({ baseURL: 'http://127.0.0.1:8080/v1' }))
 await trace('chat', () => openai.chat.completions.create({ model: 'gpt-4o-mini', messages }))
 ```
+
+### `flush()`
+
+Waits for all in-flight span deliveries to settle. Call `await flush()` before exiting in
+short-lived scripts or CLIs so trailing spans are delivered before process shutdown.
 
 ### `getCurrentSpan()`
 
@@ -142,13 +149,13 @@ TypeScript users.
 
 | Type        | Use for                        |
 | ----------- | ------------------------------ |
-| `trace`     | Root spans (set by `trace()`)  |
 | `llm`       | LLM calls                      |
 | `agent`     | Agent loops and steps          |
 | `chain`     | Pipeline or chain steps        |
 | `tool`      | Tool and function calls        |
 | `retrieval` | Vector search, document lookup |
 | `embedding` | Embedding generation           |
+| `workflow`  | Workflow orchestration steps   |
 | `custom`    | Anything else                  |
 
 ## Configuration
@@ -158,9 +165,9 @@ TypeScript users.
 | `LLMFLOW_URL`     | `http://127.0.0.1:1337` | LLMFlow dashboard URL; spans are sent to `POST /api/spans` |
 | `LLMFLOW_VERBOSE` | unset                   | Print network errors when a span cannot be sent            |
 
-Both are read once, when the SDK is imported. Spans are sent in the background and never throw
-into your code: an unreachable server is silent unless `LLMFLOW_VERBOSE` is set, and a rejected
-span prints one `[llmflow]` line.
+Both `LLMFLOW_URL` and `LLMFLOW_VERBOSE` are read dynamically when each span is sent. Spans are
+sent in the background and never throw into your code: an unreachable server is silent unless
+`LLMFLOW_VERBOSE` is set, and a rejected span prints one `[llmflow]` line.
 
 ## How it works
 

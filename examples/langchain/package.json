@@ -8,8 +8,8 @@
     "start": "bun --env-file=../../.env index.js"
   },
   "dependencies": {
-    "@langchain/core": "^1.2.12",
-    "@langchain/openai": "^1.5.13",
-    "langchain": "^1.5.12"
+    "@langchain/core": "^1.5.7",
+    "@langchain/openai": "^1.9.1",
+    "langchain": "^1.6.16"
   }
 }

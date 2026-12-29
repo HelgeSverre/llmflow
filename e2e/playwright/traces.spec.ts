@@ -1,5 +1,5 @@
 // @ts-check
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 test.describe('Traces Tab', () => {
     test.beforeEach(async ({ page }) => {
@@ -34,28 +34,22 @@ test.describe('Traces Tab', () => {
     })
 
     test('search filter filters traces by text', async ({ page }) => {
-        const initialCount = await page.locator('[data-testid="trace-row"]').count()
+        const rows = page.locator('[data-testid="trace-row"]')
+        const initialCount = await rows.count()
 
-        // Search for specific text and wait for API response
         const responsePromise = page.waitForResponse(
-            (resp) => resp.url().includes('/api/spans') && resp.status() === 200,
+            (resp) =>
+                resp.url().includes('/api/spans') &&
+                new URL(resp.url()).searchParams.get('q') === 'search-hit' &&
+                resp.status() === 200,
         )
         await page.fill('[data-testid="traces-search"]', 'search-hit')
         await responsePromise
 
-        // Wait for rows to update
-        await expect(page.locator('[data-testid="trace-row"]'))
-            .not.toHaveCount(initialCount, { timeout: 2000 })
-            .catch(() => {})
-
-        const filteredCount = await page.locator('[data-testid="trace-row"]').count()
-        expect(filteredCount).toBeLessThanOrEqual(initialCount)
-
-        // Results should contain the search term
-        if (filteredCount > 0) {
-            const content = await page.locator('[data-testid="traces-body"]').textContent()
-            expect(content?.toLowerCase()).toContain('search')
-        }
+        await expect(rows).toHaveCount(1)
+        const filteredCount = await rows.count()
+        expect(filteredCount).toBeLessThan(initialCount)
+        await expect(page.locator('[data-testid="traces-body"]')).toContainText(/search/i)
     })
 
     test('model filter populates with available models', async ({ page }) => {
@@ -69,21 +63,22 @@ test.describe('Traces Tab', () => {
 
     test('status filter shows only success traces', async ({ page }) => {
         const responsePromise = page.waitForResponse(
-            (resp) => resp.url().includes('/api/spans') && resp.status() === 200,
+            (resp) =>
+                resp.url().includes('/api/spans') &&
+                new URL(resp.url()).searchParams.get('status') === 'success' &&
+                resp.status() === 200,
         )
         await page.selectOption('[data-testid="traces-status-filter"]', 'success')
         await responsePromise
 
-        // Wait for table to update
-        await page
-            .locator('[data-testid="trace-status"] .status-success')
-            .first()
-            .waitFor({ state: 'visible', timeout: 5000 })
-            .catch(() => {})
+        await expect(
+            page.locator('[data-testid="trace-status"] .status-success').first(),
+        ).toBeVisible()
 
         // Successful spans can still report failures in their descendants.
         const statusSpans = page.locator('[data-testid="trace-status"] span')
         const count = await statusSpans.count()
+        expect(count).toBeGreaterThan(0)
 
         for (let i = 0; i < count; i++) {
             await expect(statusSpans.nth(i)).toHaveText(/^(OK|Child error)$/)
@@ -92,47 +87,46 @@ test.describe('Traces Tab', () => {
 
     test('status filter shows only error traces', async ({ page }) => {
         const responsePromise = page.waitForResponse(
-            (resp) => resp.url().includes('/api/spans') && resp.status() === 200,
+            (resp) =>
+                resp.url().includes('/api/spans') &&
+                new URL(resp.url()).searchParams.get('status') === 'error' &&
+                resp.status() === 200,
         )
         await page.selectOption('[data-testid="traces-status-filter"]', 'error')
         await responsePromise
 
-        // Wait for table to potentially update
-        await page
-            .locator('[data-testid="trace-status"] .status-error')
-            .first()
-            .waitFor({ state: 'visible', timeout: 5000 })
-            .catch(() => {})
+        await expect(
+            page.locator('[data-testid="trace-status"] .status-error').first(),
+        ).toBeVisible()
 
         // All visible status cells should show error (4xx/5xx)
         const statusSpans = page.locator('[data-testid="trace-status"] span')
         const count = await statusSpans.count()
+        expect(count).toBeGreaterThan(0)
 
-        if (count > 0) {
-            for (let i = 0; i < count; i++) {
-                const className = await statusSpans.nth(i).getAttribute('class')
-                expect(className).toContain('status-error')
-            }
+        for (let i = 0; i < count; i++) {
+            const className = await statusSpans.nth(i).getAttribute('class')
+            expect(className).toContain('status-error')
         }
     })
 
     test('date filter reduces results for 24h window', async ({ page }) => {
-        const initialCount = await page.locator('[data-testid="trace-row"]').count()
+        const rows = page.locator('[data-testid="trace-row"]')
+        const initialCount = await rows.count()
+        await expect(page.locator('[data-trace-id="trace-e2e-old-trace"]')).toBeVisible()
 
         const responsePromise = page.waitForResponse(
-            (resp) => resp.url().includes('/api/spans') && resp.status() === 200,
+            (resp) =>
+                resp.url().includes('/api/spans') &&
+                new URL(resp.url()).searchParams.has('date_from') &&
+                resp.status() === 200,
         )
         await page.selectOption('[data-testid="traces-date-filter"]', '24h')
         await responsePromise
 
-        // Wait for rows to potentially change
-        await expect(page.locator('[data-testid="trace-row"]'))
-            .not.toHaveCount(initialCount, { timeout: 2000 })
-            .catch(() => {})
-
-        const filteredCount = await page.locator('[data-testid="trace-row"]').count()
-        // Should filter out old traces (we seeded a 10-day-old trace)
-        expect(filteredCount).toBeLessThanOrEqual(initialCount)
+        await expect(page.locator('[data-trace-id="trace-e2e-old-trace"]')).toHaveCount(0)
+        const filteredCount = await rows.count()
+        expect(filteredCount).toBeLessThan(initialCount)
     })
 
     test('clear filters button restores all traces', async ({ page }) => {

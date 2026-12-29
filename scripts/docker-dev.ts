@@ -1,6 +1,20 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { log } from '@llmflow/shared/logger'
+import { clientHost } from '@llmflow/shared/net'
+
+function publishedUrl(output: string): string | null {
+    const first = output
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean)
+    if (!first) return null
+    const separator = first.lastIndexOf(':')
+    if (separator <= 0) return `http://${first}`
+    const host = first.slice(0, separator)
+    const port = first.slice(separator + 1)
+    return `http://${clientHost(host)}:${port}`
+}
 
 const root = path.resolve(import.meta.dir, '..')
 const args = ['compose', '-f', `${root}/docker/docker-compose.yml`]
@@ -63,8 +77,9 @@ if (result.code) {
         ['Proxy', '8080'],
     ]) {
         const address = await run(['port', 'llmflow', port!], true)
-        if (address.code) console.error(address.output)
-        else log.info(`${label}: http://${address.output.trim()}`)
+        const url = address.code ? null : publishedUrl(address.output)
+        if (!url) console.error(address.output)
+        else log.info(`${label}: ${url}`)
     }
     const logs = await run(['logs', '--follow'])
     if (!stopping) process.exitCode = logs.code

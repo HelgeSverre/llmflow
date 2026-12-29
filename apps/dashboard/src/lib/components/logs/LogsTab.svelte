@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte'
   import { connectionStatus } from '$lib/stores/websocket.svelte'
   import { selectedLogId, clearSelection } from '$lib/stores/logs.svelte'
   import { logs } from '$lib/stores/logs.svelte'
   import InvestigationLayout from '../shared/InvestigationLayout.svelte'
   import RequestView from '$lib/components/shared/RequestView.svelte'
   import { logsState } from '$lib/stores/logs.svelte'
-  import { onMount } from 'svelte'
   import { createDebounce } from '$lib/utils/debounce'
   import LogsTable from './LogsTable.svelte'
   import LogDetail from './LogDetail.svelte'
@@ -30,24 +30,24 @@
     searchInput = value
     searchDebounce.schedule(() => {
       logFilters.q = value
-      loadLogs()
+      void loadLogs()
     })
   }
 
   function handleServiceChange(e: Event) {
     logFilters.service_name = (e.target as HTMLSelectElement).value
-    loadLogs()
+    void loadLogs()
   }
 
   function handleEventChange(e: Event) {
     logFilters.event_name = (e.target as HTMLSelectElement).value
-    loadLogs()
+    void loadLogs()
   }
 
   function handleSeverityChange(e: Event) {
     const value = (e.target as HTMLSelectElement).value
     logFilters.severity_min = value ? parseInt(value, 10) : null
-    loadLogs()
+    void loadLogs()
   }
 
   function handleClear() {
@@ -66,8 +66,10 @@
 
   $effect(() => {
     if (tabState.current === 'logs') {
-      loadFilterOptions()
-      loadLogs()
+      untrack(() => {
+        void loadFilterOptions()
+        void loadLogs()
+      })
     }
   })
 </script>
@@ -90,8 +92,11 @@
     onchange={handleServiceChange}
   >
     <option value="">All Services</option>
+    {#if logFilters.service_name && !filterOptions.services.includes(logFilters.service_name)}
+      <option value={logFilters.service_name} selected>{logFilters.service_name}</option>
+    {/if}
     {#each filterOptions.services as service}
-      <option value={service}>{service}</option>
+      <option value={service} selected={service === logFilters.service_name}>{service}</option>
     {/each}
   </select>
   <select
@@ -102,8 +107,11 @@
     onchange={handleEventChange}
   >
     <option value="">All Events</option>
+    {#if logFilters.event_name && !filterOptions.event_names.includes(logFilters.event_name)}
+      <option value={logFilters.event_name} selected>{logFilters.event_name}</option>
+    {/if}
     {#each filterOptions.event_names as eventName}
-      <option value={eventName}>{eventName}</option>
+      <option value={eventName} selected={eventName === logFilters.event_name}>{eventName}</option>
     {/each}
   </select>
   <select
@@ -130,16 +138,22 @@
 </div>
 
 <div class="view-status">
-  <span
-    >{logs.length} results · latest 100 matching records · Filters apply to this view · {connectionStatus.value ===
-    'connected'
-      ? 'Live'
-      : 'Disconnected · use Refresh'}</span
-  ><button class="btn-secondary" onclick={loadLogs}>Refresh</button>
+  <span>
+    {logs.length} results · latest 100 matching records · Filters apply to this view ·
+    {connectionStatus.value === 'connected' ? 'Live' : 'Disconnected · use Refresh'}
+  </span><button
+    class="btn-secondary"
+    onclick={() => {
+      void loadLogs()
+      void loadFilterOptions()
+    }}
+  >
+    Refresh
+  </button>
 </div>
 <RequestView state={logsState} retry={loadLogs}>
   <InvestigationLayout selected={!!selectedLogId.value} close={clearSelection}>
-    {#snippet list()}<LogsTable />{/snippet}
+    {#snippet list()}<LogsTable onClear={handleClear} />{/snippet}
     {#snippet detail()}<LogDetail />{/snippet}
   </InvestigationLayout>
 </RequestView>

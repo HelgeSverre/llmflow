@@ -5,10 +5,17 @@ const touched = [
     'DASHBOARD_PORT',
     'MAX_SPANS',
     'MAX_TRACES',
+    'MAX_LOGS',
+    'MAX_METRICS',
+    'PROXY_TIMEOUT_MS',
+    'HELICONE_PORT',
     'DATA_DIR',
     'DB_PATH',
+    'OTLP_EXPORT_ENABLED',
     'OTLP_EXPORT_ENDPOINT',
     'OTLP_EXPORT_LOGS_ENDPOINT',
+    'OTLP_EXPORT_BATCH_SIZE',
+    'OTLP_EXPORT_FLUSH_INTERVAL_MS',
     'VERBOSE',
     'AZURE_DEPLOYMENT_GPT_3_5_TURBO',
 ]
@@ -52,6 +59,7 @@ test('DATA_DIR expands a leading ~ and DB_PATH defaults inside it', () => {
 })
 
 test('OTLP_EXPORT_ENDPOINT is a traces alias and any endpoint enables export', () => {
+    delete process.env.OTLP_EXPORT_ENABLED
     process.env.OTLP_EXPORT_ENDPOINT = 'http://collector/v1/traces'
     delete process.env.OTLP_EXPORT_LOGS_ENDPOINT
     expect(config.otlpExport.endpoints).toEqual({
@@ -60,6 +68,40 @@ test('OTLP_EXPORT_ENDPOINT is a traces alias and any endpoint enables export', (
         metrics: undefined,
     })
     expect(config.otlpExport.enabled).toBe(true)
+})
+
+test('explicit OTLP_EXPORT_ENABLED=false disables export even when endpoints are set', () => {
+    process.env.OTLP_EXPORT_ENABLED = 'false'
+    process.env.OTLP_EXPORT_ENDPOINT = 'http://collector/v1/traces'
+    expect(config.otlpExport.enabled).toBe(false)
+})
+
+test('positiveInt settings reject negative, zero and non-integer values', () => {
+    for (const bad of ['-1', '0', '1.5', 'abc', 'Infinity']) {
+        process.env.MAX_LOGS = bad
+        process.env.MAX_METRICS = bad
+        process.env.PROXY_TIMEOUT_MS = bad
+        process.env.OTLP_EXPORT_BATCH_SIZE = bad
+        process.env.OTLP_EXPORT_FLUSH_INTERVAL_MS = bad
+        expect(config.maxLogs).toBe(100000)
+        expect(config.maxMetrics).toBe(1000000)
+        expect(config.proxyTimeoutMs).toBe(300000)
+        expect(config.otlpExport.batchSize).toBe(100)
+        expect(config.otlpExport.flushIntervalMs).toBe(5000)
+    }
+    process.env.MAX_LOGS = '250'
+    process.env.PROXY_TIMEOUT_MS = '1500'
+    expect(config.maxLogs).toBe(250)
+    expect(config.proxyTimeoutMs).toBe(1500)
+})
+
+test('heliconePort returns a validated numeric port', () => {
+    delete process.env.HELICONE_PORT
+    expect(config.heliconePort).toBe(443)
+    process.env.HELICONE_PORT = '8443'
+    expect(config.heliconePort).toBe(8443)
+    process.env.HELICONE_PORT = 'not-a-port'
+    expect(() => config.heliconePort).toThrow('HELICONE_PORT must be a port')
 })
 
 test('empty strings count as unset', () => {

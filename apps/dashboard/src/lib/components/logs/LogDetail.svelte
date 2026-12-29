@@ -3,7 +3,7 @@
   import { logsDetailState } from '$lib/stores/logs.svelte'
 
   import CorrelationActions from '../shared/CorrelationActions.svelte'
-  import { formatTimestamp } from '$lib/utils/format'
+  import { formatLogBody, formatTimestamp } from '$lib/utils/format'
   import { selectedLog, selectedLogId, selectLog } from '$lib/stores/logs.svelte'
 </script>
 
@@ -35,30 +35,30 @@
       </span>
     </div>
     <div class="detail-body">
-      {#if selectedLog.value}<p>{formatTimestamp(selectedLog.value.timestamp)}</p>
+      {#if selectedLog.value}
+        <p>{formatTimestamp(selectedLog.value.timestamp)}</p>
         <CorrelationActions
           traceId={selectedLog.value.trace_id}
           spanId={selectedLog.value.span_id}
-        />{/if}
+        />
+      {/if}
       <div class="detail-section">
         <h3>Body</h3>
-        <pre data-testid="log-body">{selectedLog.value?.body ?? 'No body captured.'}</pre>
+        <pre data-testid="log-body">{
+          formatLogBody(selectedLog.value?.body, 'No body captured.')
+        }</pre>
       </div>
       <div class="detail-section">
         <h3>Attributes</h3>
-        <pre data-testid="log-attributes">{JSON.stringify(
-            selectedLog.value?.attributes || {},
-            null,
-            2,
-          )}</pre>
+        <pre data-testid="log-attributes">{
+          JSON.stringify(selectedLog.value?.attributes || {}, null, 2)
+        }</pre>
       </div>
       <div class="detail-section">
         <h3>Resource</h3>
-        <pre data-testid="log-resource">{JSON.stringify(
-            selectedLog.value?.resource_attributes || {},
-            null,
-            2,
-          )}</pre>
+        <pre data-testid="log-resource">{
+          JSON.stringify(selectedLog.value?.resource_attributes || {}, null, 2)
+        }</pre>
       </div>
     </div>
   </RequestView>

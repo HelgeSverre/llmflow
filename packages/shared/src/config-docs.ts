@@ -7,7 +7,7 @@ const inGroup = (group: Group) => SETTINGS.filter((setting) => setting.group ===
 // AZURE_DEPLOYMENT_<MODEL> documents a family of variables, not one name.
 const isPattern = (setting: Setting) => setting.name.includes('<')
 
-export const GENERATED_NOTE =
+const GENERATED_NOTE =
     'Generated from packages/shared/src/config.ts by `bun run env:docs`; edit that list, not this block.'
 
 export function renderEnvExample(): string {
@@ -16,7 +16,7 @@ export function renderEnvExample(): string {
         `# ${GENERATED_NOTE}`,
         '# Copy this file to .env and uncomment or fill in what you need. Commented values are the',
         '# defaults, or examples where the default is computed.',
-        '# .env files are not shell-expanded: write absolute paths, never ~ or $HOME.',
+        '# .env files are not shell-expanded: a leading ~ is expanded for DATA_DIR and DB_PATH, but $HOME and other shell variables are not.',
     ]
     for (const group of GROUPS) {
         lines.push('', '# ===========================================', `# ${group}`)

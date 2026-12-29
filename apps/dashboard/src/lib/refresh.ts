@@ -1,11 +1,12 @@
 import { tabState, type Tab } from './stores/tabs.svelte'
-import { loadTimeline } from './stores/timeline.svelte'
+import { loadTimeline, selectTimelineItem, selectedItem } from './stores/timeline.svelte'
 import {
   loadTraces,
   loadFilterOptions as loadTraceFilters,
   selectTrace,
   selectedTraceId,
 } from './stores/traces.svelte'
+import { loadServices } from './stores/services.svelte'
 import { loadSessions, loadSession, sessionsState } from './stores/sessions.svelte'
 import {
   loadLogs,
@@ -23,11 +24,17 @@ import { loadAnalytics } from './stores/analytics.svelte'
 import { loadStats } from './stores/stats.svelte'
 
 const refreshers: Record<Tab, () => Promise<unknown>> = {
-  timeline: loadTimeline,
+  timeline: () =>
+    Promise.all([
+      loadTimeline(),
+      loadServices(),
+      selectedItem.value ? selectTimelineItem(selectedItem.value) : undefined,
+    ]),
   traces: () =>
     Promise.all([
       loadTraces(),
       loadTraceFilters(),
+      loadServices(),
       selectedTraceId.value ? selectTrace(selectedTraceId.value) : undefined,
     ]),
   sessions: () =>

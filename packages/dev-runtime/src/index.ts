@@ -104,9 +104,11 @@ export function frontendOrigins() {
         .filter((runtime) => runtime.kind === 'frontend')
         .flatMap(({ url }) => {
             const value = new URL(url)
-            const origins = [value.origin]
+            const port = value.port ? `:${value.port}` : ''
+            const origins = new Set([value.origin])
             if (LOOPBACK_HOSTS.includes(value.hostname))
-                for (const host of LOOPBACK_HOSTS) origins.push(`http://${host}:${value.port}`)
-            return origins
+                for (const host of LOOPBACK_HOSTS)
+                    origins.add(new URL(`http://${host}${port}`).origin)
+            return [...origins]
         })
 }

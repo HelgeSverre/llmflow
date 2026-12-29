@@ -10,30 +10,62 @@
 
   let replaying = $state(false)
   let replayError = $state('')
+  let replayGeneration = 0
+  let replayController: AbortController | null = null
+
+  function cancelReplay() {
+    replayGeneration++
+    replayController?.abort()
+    replayController = null
+    replaying = false
+  }
+
   async function replay() {
-    const id = selectedId || selectedTraceId.value
-    if (!id) return
+    const span = selectedSpan
+    if (!span || replaying || span.replay_unavailable_reason) return
+    const generation = ++replayGeneration
+    const originTraceId = selectedTraceId.value
+    replayController?.abort()
+    const controller = new AbortController()
+    replayController = controller
     replaying = true
     replayError = ''
     try {
-      const response = await fetch(`/api/spans/${encodeURIComponent(id)}/replay`, {
+      const response = await fetch(`/api/spans/${encodeURIComponent(span.id)}/replay`, {
         method: 'POST',
+        signal: controller.signal,
       })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Replay failed')
-      await selectTrace(result.id)
-      selectedId = result.id
-    } catch (error) {
-      replayError = (error as Error).message
-    } finally {
+      const result = (await response.json().catch(() => ({}))) as { id?: string; error?: string }
+      if (generation !== replayGeneration || selectedTraceId.value !== originTraceId) return
+      if (!response.ok) throw new Error(result.error || `Replay failed (${response.status})`)
+      if (!result.id) throw new Error('Replay did not return a span ID')
+      if (replayController === controller) replayController = null
       replaying = false
+      await selectTrace(result.id)
+    } catch (error) {
+      if (generation !== replayGeneration || controller.signal.aborted) return
+      replayError = error instanceof Error ? error.message : 'Replay failed'
+    } finally {
+      if (generation === replayGeneration) {
+        if (replayController === controller) replayController = null
+        replaying = false
+      }
     }
   }
 
   let selectedId = $state<string | null>(null)
-  // Reset span selection when the trace changes so we don't keep an id pointing into the old trace.
+  // Reset span selection and abort any in-flight replay when the trace changes or unmounts.
   $effect(() => {
     selectedId = selectedTraceId.value
+    replayError = ''
+    return () => {
+      cancelReplay()
+    }
+  })
+
+  $effect(() => {
+    void selectedId
+    replayError = ''
   })
 
   const viewportSpans = $derived(flattenTraceTree(selectedTrace.value?.spans ?? []))
@@ -49,13 +81,15 @@
       <div class="replay-bar">
         <button
           class="btn-secondary"
-          disabled={replaying || !!selectedSpan?.replay_unavailable_reason}
-          onclick={replay}>{replaying ? 'Replaying…' : 'Replay request'}</button
+          disabled={!selectedSpan || replaying || !!selectedSpan.replay_unavailable_reason}
+          onclick={replay}
         >
-        <span
-          >{selectedSpan?.replay_unavailable_reason ||
-            'Runs a new provider request using the server’s configured credentials.'}</span
-        >
+          {replaying ? 'Replaying…' : 'Replay request'}
+        </button>
+        <span>
+          {selectedSpan?.replay_unavailable_reason ||
+            'Runs a new provider request using the server’s configured credentials.'}
+        </span>
         {#if replayError}<p role="alert">{replayError}</p>{/if}
       </div>
     {/if}

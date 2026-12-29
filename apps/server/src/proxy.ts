@@ -1,5 +1,5 @@
 import * as db from '@llmflow/db'
-import { registry, type BaseProvider } from '@llmflow/providers'
+import { ProviderRequestError, registry, type BaseProvider } from '@llmflow/providers'
 import type { ProviderRequest, TokenUsage } from '@llmflow/providers/base'
 import { calculateCost } from '@llmflow/pricing'
 import { readBoundedBody } from '@llmflow/shared/body'
@@ -19,7 +19,17 @@ function targetUrl(
     target: { hostname: string; port: number; protocol: string; path: string },
     incoming: URL,
 ) {
-    const url = new URL(target.path, `${target.protocol}://${target.hostname}:${target.port}`)
+    if (!target.path.startsWith('/') || target.path.startsWith('//') || target.path.includes('\\'))
+        throw new ProviderRequestError('Invalid proxy target path')
+    let base: URL
+    let url: URL
+    try {
+        base = new URL(`${target.protocol}://${target.hostname}:${target.port}`)
+        url = new URL(target.path, base)
+    } catch {
+        throw new ProviderRequestError('Invalid proxy target URL')
+    }
+    if (url.origin !== base.origin) throw new ProviderRequestError('Invalid proxy target origin')
     const added = new URLSearchParams(url.search)
     url.search = incoming.search
     for (const key of new Set(added.keys())) url.searchParams.delete(key)
@@ -84,12 +94,31 @@ export async function forwardProxyRequest(
             .map((tag) => tag.trim())
             .filter(Boolean),
     })
+    let rawBody: Buffer | null = null
     let body: unknown = null
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-        try {
-            body = await req.json()
-        } catch {
-            return Response.json({ error: 'Request body must be valid JSON' }, { status: 400 })
+        rawBody = await readBoundedBody(req.body, BODY_LIMIT)
+        if (rawBody === null)
+            return Response.json({ error: 'Request body exceeds 16 MiB' }, { status: 413 })
+        if (rawBody.length > 0) {
+            const contentType = (req.headers.get('content-type') || '').toLowerCase()
+            const isJson = contentType.includes('json')
+            if (!passthrough || isJson) {
+                try {
+                    body = JSON.parse(rawBody.toString('utf8'))
+                } catch {
+                    return Response.json(
+                        { error: 'Request body must be valid JSON' },
+                        { status: 400 },
+                    )
+                }
+            } else if (!contentType) {
+                try {
+                    body = JSON.parse(rawBody.toString('utf8'))
+                } catch {
+                    // Non-JSON passthrough payload without Content-Type: forward raw bytes untouched.
+                }
+            }
         }
     }
     const request: ProviderRequest = {
@@ -106,14 +135,26 @@ export async function forwardProxyRequest(
         request.path = resolved.cleanPath
     }
     const name = provider.name
+    let target: URL
+    try {
+        target = targetUrl(
+            passthrough ? provider.passthroughTarget(request) : provider.getTarget(request),
+            url,
+        )
+    } catch (error) {
+        if (error instanceof ProviderRequestError)
+            return Response.json({ error: error.message }, { status: error.status })
+        throw error
+    }
     const controller = new AbortController()
     const timeoutMs = config.proxyTimeoutMs
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
         return Response.json({ error: 'Invalid PROXY_TIMEOUT_MS' }, { status: 500 })
-    const timer = setTimeout(
-        () => controller.abort(new Error('Upstream deadline exceeded')),
-        timeoutMs,
-    )
+    let timedOut = false
+    const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(new Error('Upstream deadline exceeded'))
+    }, timeoutMs)
     const abort = () => controller.abort(new Error('Client disconnected'))
     req.signal.addEventListener('abort', abort, { once: true })
     if (req.signal.aborted) abort()
@@ -159,19 +200,22 @@ export async function forwardProxyRequest(
     }
     const fallbackModel = provider.identifyRequestModel(request)
     try {
-        const target = targetUrl(
-            passthrough ? provider.passthroughTarget(request) : provider.getTarget(request),
-            url,
-        )
-        const transformed = passthrough ? body : provider.transformRequestBody(body, request)
         const headers = provider.transformRequestHeaders(request.headers, request)
+        const upstreamHeaders = headersFrom(headers)
+        const incomingContentType = req.headers.get('content-type')
+        if (passthrough && incomingContentType)
+            upstreamHeaders.set('content-type', incomingContentType)
+        const hasBody =
+            req.method !== 'GET' && req.method !== 'HEAD' && rawBody !== null && rawBody.length > 0
+        const upstreamBody = !hasBody
+            ? undefined
+            : passthrough
+              ? rawBody
+              : JSON.stringify(provider.transformRequestBody(body, request))
         const upstream = await fetch(target, {
             method: req.method,
-            headers: headersFrom(headers),
-            body:
-                req.method === 'GET' || req.method === 'HEAD'
-                    ? undefined
-                    : JSON.stringify(transformed),
+            headers: upstreamHeaders,
+            body: upstreamBody,
             signal: controller.signal,
         })
         const streaming =
@@ -188,13 +232,21 @@ export async function forwardProxyRequest(
             } catch {
                 parsed = { error: 'Non-JSON upstream response', body: text }
             }
-            // Usage and model come from the provider's raw response in both modes.
-            const data =
-                upstream.ok && !passthrough
-                    ? provider.normalizeResponse(parsed, request).data
-                    : parsed
-            const usage = upstream.ok ? provider.extractUsage(parsed) : {}
-            const model = (upstream.ok && provider.responseModel(parsed, request)) || fallbackModel
+            let data = parsed
+            let usage: Partial<TokenUsage> = {}
+            let model = fallbackModel
+            if (upstream.ok) {
+                if (passthrough) {
+                    usage = provider.extractUsage(parsed)
+                    model = provider.responseModel(parsed, request) || fallbackModel
+                } else {
+                    const normalized = provider.normalizeResponse(parsed, request)
+                    data = normalized.data
+                    usage = normalized.usage ?? provider.extractUsage(parsed)
+                    model =
+                        normalized.model || provider.responseModel(parsed, request) || fallbackModel
+                }
+            }
             record(
                 data,
                 usage,
@@ -276,11 +328,13 @@ export async function forwardProxyRequest(
             headers: downstreamHeaders(upstream.headers, !passthrough),
         })
     } catch (error) {
-        const message = (error as Error).message
-        const status = controller.signal.aborted ? 504 : 502
-        record({ error: message }, {}, fallbackModel, status, new Headers(), message)
         clearTimeout(timer)
         req.signal.removeEventListener('abort', abort)
+        if (error instanceof ProviderRequestError)
+            return Response.json({ error: error.message }, { status: error.status })
+        const message = (error as Error).message
+        const status = timedOut ? 504 : req.signal.aborted ? 499 : 502
+        record({ error: message }, {}, fallbackModel, status, new Headers(), message)
         return Response.json({ error: 'Proxy request failed', message, provider: name }, { status })
     }
 }

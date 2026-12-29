@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import RequestView from '$lib/components/shared/RequestView.svelte'
   import { analyticsState } from '$lib/stores/analytics.svelte'
   import { analytics, analyticsDays, loadAnalytics } from '$lib/stores/analytics.svelte'
@@ -8,23 +9,31 @@
 
   function handleDaysChange(e: Event) {
     analyticsDays.value = parseInt((e.target as HTMLSelectElement).value, 10)
-    loadAnalytics()
+    void loadAnalytics()
   }
 
   function handleRefresh() {
-    loadAnalytics()
+    void loadAnalytics()
   }
 
   $effect(() => {
     if (tabState.current === 'analytics') {
-      loadAnalytics()
+      untrack(() => {
+        void loadAnalytics()
+      })
     }
   })
 
   // Compute max values for chart scaling
-  let maxDailyTokens = $derived(Math.max(...analytics.daily.map((d) => d.tokens), 1))
-  let maxServiceCost = $derived(Math.max(...analytics.by_service.map((s) => s.total_cost), 0.01))
-  let maxModelCost = $derived(Math.max(...analytics.by_model.map((m) => m.total_cost), 0.01))
+  let maxDailyTokens = $derived(
+    analytics.daily.reduce((max, d) => (d.tokens > max ? d.tokens : max), 1),
+  )
+  let maxServiceCost = $derived(
+    analytics.by_service.reduce((max, s) => (s.total_cost > max ? s.total_cost : max), 0),
+  )
+  let maxModelCost = $derived(
+    analytics.by_model.reduce((max, m) => (m.total_cost > max ? m.total_cost : max), 0),
+  )
   let totalServiceCost = $derived(analytics.by_service.reduce((sum, s) => sum + s.total_cost, 0))
   let totalModelCost = $derived(analytics.by_model.reduce((sum, m) => sum + m.total_cost, 0))
 </script>
@@ -67,9 +76,9 @@
           {:else}
             <div class="bar-chart">
               <div class="chart-scale">
-                <span>{formatNumber(maxDailyTokens)}</span><span
-                  >{formatNumber(maxDailyTokens / 2)}</span
-                ><span>0</span>
+                <span>{formatNumber(maxDailyTokens)}</span><span>
+                  {formatNumber(Math.round(maxDailyTokens / 2))}
+                </span><span>0</span>
               </div>
               <div class="bar-chart-bars">
                 {#each analytics.daily as day}
@@ -124,15 +133,17 @@
             <div class="horizontal-bar-chart">
               {#each analytics.by_service.slice(0, 5) as service}
                 <div class="h-bar-row">
-                  <span class="h-bar-label" title={`${service.service_name} (${service.provider})`}
-                    >{service.service_name} · {service.provider}</span
-                  >
+                  <span class="h-bar-label" title={`${service.service_name} (${service.provider})`}>
+                    {service.service_name} · {service.provider}
+                  </span>
                   <div class="h-bar-track">
                     <div
                       class="h-bar-fill service-{service.service_name
                         .toLowerCase()
                         .replace(/[^a-z]/g, '-')}"
-                      style="width: {(service.total_cost / maxServiceCost) * 100}%"
+                      style="width: {maxServiceCost > 0
+                        ? (service.total_cost / maxServiceCost) * 100
+                        : 0}%"
                     ></div>
                   </div>
                   <span class="h-bar-value">{formatCost(service.total_cost)}</span>
@@ -163,7 +174,9 @@
                   <div class="h-bar-track">
                     <div
                       class="h-bar-fill"
-                      style="width: {(model.total_cost / maxModelCost) * 100}%"
+                      style="width: {maxModelCost > 0
+                        ? (model.total_cost / maxModelCost) * 100
+                        : 0}%"
                     ></div>
                   </div>
                   <span class="h-bar-value">{formatCost(model.total_cost)}</span>
@@ -192,7 +205,9 @@
                 <tr>
                   <th>Date</th>
                   <th>Requests</th>
-                  <th>Total tokens</th><th>Prompt</th><th>Completion</th>
+                  <th>Total tokens</th>
+                  <th>Prompt</th>
+                  <th>Completion</th>
                   <th>Cost</th>
                 </tr>
               </thead>
@@ -201,9 +216,9 @@
                   <tr>
                     <td>{day.date}</td>
                     <td>{formatNumber(day.request_count)}</td>
-                    <td>{day.tokens.toLocaleString()}</td><td
-                      >{day.prompt_tokens.toLocaleString()}</td
-                    ><td>{day.completion_tokens.toLocaleString()}</td>
+                    <td>{day.tokens.toLocaleString()}</td>
+                    <td>{day.prompt_tokens.toLocaleString()}</td>
+                    <td>{day.completion_tokens.toLocaleString()}</td>
                     <td>{formatCost(day.cost)}</td>
                   </tr>
                 {/each}
@@ -223,10 +238,6 @@
     font-size: 11px;
     color: var(--text-secondary);
   }
-  :global(.bar-chart) {
-    position: relative;
-    padding-left: 42px;
-  }
   .chart-scale {
     position: absolute;
     left: 0;
@@ -237,24 +248,5 @@
     justify-content: space-between;
     font-size: 11px;
     color: var(--text-secondary);
-  }
-  :global(.bar-chart-bars) {
-    min-height: 0;
-  }
-  :global(.bar-group) {
-    min-height: 0;
-  }
-  :global(.h-bar-label) {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    flex: 0 1 45%;
-    min-width: 0;
-  }
-  :global(.h-bar-value) {
-    flex-shrink: 0;
-  }
-  :global(.bar-group) {
-    min-width: 0;
   }
 </style>

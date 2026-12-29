@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bunx serve@14.2.6 . -l 4000",
+    "dev": "bunx serve@14.2.8 . -l 4000",
     "og": "bun scripts/generate-og-image.mjs",
-    "preview": "bunx vercel@59.25.4",
-    "deploy": "bunx vercel@59.25.4 --prod"
+    "preview": "bunx vercel@69.10.0",
+    "deploy": "bunx vercel@69.10.0 --prod"
   }
 }

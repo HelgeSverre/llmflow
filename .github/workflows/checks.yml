@@ -12,9 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  verify:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -23,20 +23,127 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun ci
       # typecheck + lint + format:check
       - run: bun run check
-      - run: pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
-      # server + packages (bun test --isolate), then dashboard (vitest via --filter)
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-otel-v1
+          restore-keys: pip-${{ runner.os }}-
+      - run: bun ci
+      - run: pip install --cache-dir ~/.cache/pip opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+      # server + packages (bun test --parallel) and dashboard (vitest) in parallel
       - run: bun run test
         env:
           LLMFLOW_PYTHON: python3
-      # The only build in this job; later steps reuse apps/server/dist.
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun ci
+      # Single build reused by downstream package and e2e jobs.
       - run: bun run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-dist
+          path: apps/server/dist/
+          retention-days: 1
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-dist
+          path: apps/server/dist
       - run: bun run test:package
         env:
           LLMFLOW_REUSE_BUILD: '1'
-      - run: bunx playwright install --with-deps chromium
+
+  e2e:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-dist
+          path: apps/server/dist
+      - id: playwright-version
+        run: echo "version=$(jq -r .version node_modules/@playwright/test/package.json)" >> "$GITHUB_OUTPUT"
+      - id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bunx playwright install --with-deps chromium
+      - if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: bunx playwright install-deps chromium
       - run: bunx playwright test
         env:
           LLMFLOW_REUSE_BUILD: '1'
@@ -47,6 +154,7 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+
   docker:
     strategy:
       fail-fast: false
@@ -77,7 +185,7 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:1337/api/health
-          curl -sS -o /dev/null -w 'proxy %{http_code}\n' http://127.0.0.1:8080/v1/models
+          curl -fsS http://127.0.0.1:8080/health
           test "$(docker exec llmflow id -u)" = 1000
           test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' llmflow:ci)" = "$(jq -r .version apps/server/package.json)"
       - if: failure()

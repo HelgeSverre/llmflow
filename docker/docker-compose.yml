@@ -19,7 +19,7 @@ services:
       - PROXY_HOST=0.0.0.0
       - DASHBOARD_HOST=0.0.0.0
       - DATA_DIR=/home/bun/.llmflow
-      - MAX_TRACES=${MAX_TRACES:-10000}
+      - MAX_SPANS=${MAX_SPANS:-10000}
     restart: unless-stopped
 
 volumes:

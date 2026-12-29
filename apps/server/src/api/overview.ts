@@ -2,7 +2,7 @@
 import * as db from '@llmflow/db'
 import { getPricingStatus } from '@llmflow/pricing'
 import { DEFAULT_SERVICE_NAME } from '@llmflow/shared/config'
-import type { Route } from './router'
+import { MAX_DAYS, parseIntParam, parseNumberParam, type Route } from './router'
 
 // The dashboard charts break on null labels.
 const orUnknown = (rows: unknown[], keys: string[]) =>
@@ -24,21 +24,32 @@ export const overviewRoutes: Route[] = [
     [
         'GET',
         '/api/models',
-        (_req, url) =>
-            Response.json(
+        (_req, url) => {
+            const from = parseNumberParam(url, 'date_from')
+            if (!from.ok) return from.response
+            const to = parseNumberParam(url, 'date_to')
+            if (!to.ok) return to.response
+            return Response.json(
                 db
                     .getModelAggregates({
-                        from: Number(url.searchParams.get('date_from') || 0),
-                        to: Number(url.searchParams.get('date_to') || Date.now()),
+                        from: from.value ?? 0,
+                        to: to.value,
                     })
                     .map(({ provider: _provider, ...model }) => model),
-            ),
+            )
+        },
     ],
     [
         'GET',
         '/api/analytics',
         (_req, url) => {
-            const days = Number(url.searchParams.get('days') || '30')
+            const parsedDays = parseIntParam(url, 'days', {
+                defaultValue: 30,
+                min: 0,
+                max: MAX_DAYS,
+            })
+            if (!parsedDays.ok) return parsedDays.response
+            const days = parsedDays.value
             return Response.json({
                 daily: db.getDailyStats({ days }),
                 by_service: orUnknown(db.getCostByService({ days }), ['provider']).map((row) => ({

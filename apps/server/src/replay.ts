@@ -20,10 +20,13 @@ export async function replayTrace(id: string, signal: AbortSignal): Promise<Resp
     })
     const response = await forwardProxyRequest(request, url)
     // Consume the existing streaming path without retaining a second response body.
+    let streamError: string | null = null
     if (response.body) {
         const reader = response.body.getReader()
         try {
             while (!(await reader.read()).done) {}
+        } catch (error) {
+            streamError = (error as Error).message
         } finally {
             reader.releaseLock()
         }
@@ -31,7 +34,16 @@ export async function replayTrace(id: string, signal: AbortSignal): Promise<Resp
     const rows = db.getSpansByTraceId(traceId) as { id: string }[]
     if (!rows.length)
         return Response.json(
-            { error: 'Replay produced no trace. Check the server log and provider configuration.' },
+            {
+                error: streamError
+                    ? `Replay stream failed: ${streamError}`
+                    : 'Replay produced no trace. Check the server log and provider configuration.',
+            },
+            { status: 502 },
+        )
+    if (streamError)
+        return Response.json(
+            { id: rows[0].id, error: `Replay stream failed: ${streamError}` },
             { status: 502 },
         )
     return Response.json({ id: rows[0].id })
@@ -44,6 +56,8 @@ function prepareReplay(row: Record<string, unknown>) {
     if (
         trace.request_method !== 'POST' ||
         !path.startsWith('/') ||
+        path.startsWith('//') ||
+        path.includes('\\') ||
         path.startsWith('/passthrough/')
     ) {
         return {
@@ -62,6 +76,11 @@ function prepareReplay(row: Record<string, unknown>) {
         }
     }
     const url = new URL(path, 'http://localhost')
+    if (url.origin !== 'http://localhost') {
+        return {
+            error: 'The captured request path is invalid and cannot be replayed.',
+        }
+    }
     if ([...url.searchParams.values()].includes('[REDACTED]')) {
         return {
             error: 'The captured URL contains redacted parameters. Replay this request from the original client with fresh parameters.',

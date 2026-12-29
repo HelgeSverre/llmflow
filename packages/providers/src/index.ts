@@ -1,4 +1,4 @@
-import { BaseProvider } from './base'
+import { BaseProvider, ProviderRequestError } from './base'
 import { OpenAIProvider } from './openai'
 import { OllamaProvider } from './ollama'
 import { AnthropicProvider } from './anthropic'
@@ -66,10 +66,13 @@ export class ProviderRegistry {
     /** Get a provider based on request path or header */
     resolve(req: ProxyLikeRequest): ResolvedProvider {
         const headerProvider = req.headers['x-llmflow-provider']
-        if (headerProvider && this.providers.has(headerProvider.toLowerCase())) {
-            return {
-                provider: this.providers.get(headerProvider.toLowerCase()) as BaseProvider,
-                cleanPath: req.path,
+        if (headerProvider) {
+            const provider = this.get(headerProvider.toLowerCase())
+            if (provider) {
+                return {
+                    provider,
+                    cleanPath: req.path,
+                }
             }
         }
 
@@ -133,6 +136,7 @@ export const passthroughProviders: Record<string, BaseProvider> = {
 
 export {
     BaseProvider,
+    ProviderRequestError,
     OpenAIProvider,
     OllamaProvider,
     AnthropicProvider,

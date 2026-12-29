@@ -9,7 +9,7 @@ Create or edit `~/.codex/config.toml`:
 ```toml
 [otel]
 environment = "dev"
-log_user_prompt = true  # Include prompts in logs
+log_user_prompt = true # Include prompts in logs
 exporter = { otlp-http = { endpoint = "http://127.0.0.1:1337/v1/logs", protocol = "json" } }
 ```
 

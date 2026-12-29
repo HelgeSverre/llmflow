@@ -1,8 +1,12 @@
-# Only what `bun install --frozen-lockfile && bun run build` needs goes into the build context.
+# Only what `bun ci --filter llmflow && bun run build` needs goes into the build context.
 .git
 .github
 .gitignore
 .dockerignore
+.editorconfig
+.oxlintrc.json
+.oxfmtrc.json
+.bun-version
 .backlog
 .claude
 **/.idea
@@ -11,13 +15,30 @@
 **/.env
 **/.env.*
 **/*.db
+**/*.db-wal
+**/*.db-shm
 **/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
 **/*.log
 **/*.tgz
+**/*.md
+**/*.test.ts
 **/node_modules
 **/dist
 **/.claude-config
-README.md
+LICENSE
+justfile
+playwright.config.ts
+docker
+docs
+scripts
+apps/server/test
+packages/db/src/fixtures
+e2e/**
+!e2e/playwright/package.json
+packages/sdk/**
+!packages/sdk/package.json
 test-results
 test-data
 playwright-report

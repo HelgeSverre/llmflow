@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from '$lib/api/client'
+  import { api, ApiError } from '$lib/api/client'
   import { selectTrace, type Trace, type TraceDetail } from '$lib/stores/traces.svelte'
   import { loadSession } from '$lib/stores/sessions.svelte'
   import { setTab } from '$lib/stores/tabs.svelte'
@@ -17,28 +17,45 @@
     error = ''
     sessionId = null
     resolved = null
-    if (!trace && !span) return
+    if (!trace && !span) {
+      busy = false
+      return
+    }
+    const controller = new AbortController()
     busy = true
     async function resolve() {
       try {
         let exact: Trace | undefined
         if (span) {
           try {
-            exact = (await api.get<TraceDetail>(`/api/spans/${encodeURIComponent(span)}`)).trace
-          } catch {
-            /* A retained sibling can still provide trace context after eviction. */
+            exact = (
+              await api.get<TraceDetail>(`/api/spans/${encodeURIComponent(span)}`, {
+                signal: controller.signal,
+              })
+            ).trace
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404) {
+              /* A retained sibling can still provide trace context after eviction. */
+            } else {
+              throw err
+            }
           }
         }
-        const rows = trace
-          ? await api.get<Trace[]>(`/api/spans?trace_id=${encodeURIComponent(trace)}&limit=10000`)
-          : []
+        const rows =
+          trace && !exact?.session_id
+            ? await api.get<Trace[]>(`/api/spans?trace_id=${encodeURIComponent(trace)}&limit=50`, {
+                signal: controller.signal,
+              })
+            : []
         const target = exact ?? rows.find((row) => row.id === span) ?? rows[0]
         if (request !== generation) return
         resolved = target?.id ?? null
         sessionId = target?.session_id ?? rows.find((row) => row.session_id)?.session_id ?? null
         if (!target) error = 'No captured spans for this trace.'
       } catch {
-        if (request === generation) error = 'Could not resolve this trace.'
+        if (request === generation && !controller.signal.aborted) {
+          error = 'Could not resolve this trace.'
+        }
       } finally {
         if (request === generation) busy = false
       }
@@ -46,6 +63,7 @@
     void resolve()
     return () => {
       generation++
+      controller.abort()
     }
   })
 </script>
@@ -60,21 +78,29 @@
           setTab('traces')
           void selectTrace(resolved)
         }
-      }}>Open trace</button
+      }}
     >
+      Open trace
+    </button>
     {#if traceId}<CopyButton value={traceId} label="trace ID" />{/if}
     {#if spanId}<CopyButton value={spanId} label="span ID" />{/if}
-    {#if sessionId}<button
+    {#if sessionId}
+      <button
         class="btn-secondary"
         onclick={() => {
           if (sessionId) {
             setTab('sessions')
             void loadSession(sessionId)
           }
-        }}>Open session</button
-      >{/if}
+        }}
+      >
+        Open session
+      </button>
+    {/if}
     {#if error}<p role="status">{error}</p>{/if}
-  {:else}<p>No trace correlation captured.</p>{/if}
+  {:else}
+    <p>No trace correlation captured.</p>
+  {/if}
 </div>
 
 <style>

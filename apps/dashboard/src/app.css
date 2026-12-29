@@ -22,6 +22,9 @@
   --success: #059669;
   --error: #dc2626;
   --warning: #f59e0b;
+  --color-warning-bg: #fff8e1;
+  --color-warning-fg: #5d4200;
+  --color-warning-border: #f0c674;
 
   /* Span type palette (Okabe-Ito: colour-blind safe); badges tint it per theme */
   --span-llm: #0072b2;
@@ -57,6 +60,9 @@
   --success: #22c55e;
   --error: #ef4444;
   --warning: #eab308;
+  --color-warning-bg: #2a2006;
+  --color-warning-fg: #fde68a;
+  --color-warning-border: #78570e;
 }
 
 * {
@@ -203,7 +209,14 @@ h1.logo {
 
 .stats-bar {
   display: flex;
+  align-items: center;
   gap: 24px;
+}
+
+.scope-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
 }
 
 .stat {
@@ -486,6 +499,7 @@ tr.trace-row.selected {
 
 /* Log body preview */
 .log-body-preview {
+  display: block;
   max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -528,12 +542,14 @@ tr.trace-row.selected {
   gap: 12px;
   flex: 1;
   min-height: 0;
+  overflow: auto;
 }
 
 .metrics-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .metric-card {
@@ -541,6 +557,7 @@ tr.trace-row.selected {
   border: 1px solid var(--border-primary);
   border-radius: 4px;
   padding: 10px 12px;
+  min-width: 0;
 }
 
 .metric-card-header {
@@ -568,13 +585,16 @@ tr.trace-row.selected {
 
 .metric-card-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 4px 8px;
   font-size: 10px;
   color: var(--text-tertiary);
 }
 
 .metrics-table-container {
   flex: 1;
+  min-height: 200px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-primary);
   border-radius: 4px;
@@ -636,46 +656,6 @@ pre {
   color: var(--text-primary);
 }
 
-/* Model stats grid */
-.model-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
-  padding: 12px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-primary);
-  border-radius: 4px;
-}
-
-.model-card {
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-primary);
-  border-radius: 4px;
-  padding: 12px;
-}
-
-.model-card h4 {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent-primary);
-  margin-bottom: 8px;
-}
-
-.model-stat {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  margin-bottom: 4px;
-}
-
-.model-stat-label {
-  color: var(--text-tertiary);
-}
-
-.model-stat-value {
-  font-weight: 500;
-}
-
 /* Scrollbar styling for dark mode */
 [data-theme='dark'] ::-webkit-scrollbar {
   width: 8px;
@@ -712,6 +692,7 @@ pre {
   border: 1px solid var(--border-primary);
   border-radius: 4px;
   margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .analytics-controls select {
@@ -735,8 +716,12 @@ pre {
 }
 
 .analytics-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
+  align-content: start;
   gap: 12px;
 }
 
@@ -745,6 +730,7 @@ pre {
   border: 1px solid var(--border-primary);
   border-radius: 4px;
   overflow: hidden;
+  min-width: 0;
 }
 
 .analytics-card-wide {
@@ -781,6 +767,8 @@ pre {
   display: flex;
   flex-direction: column;
   height: 160px;
+  position: relative;
+  padding-left: 42px;
 }
 
 .bar-chart-bars {
@@ -788,6 +776,7 @@ pre {
   align-items: flex-end;
   gap: 2px;
   flex: 1;
+  min-height: 0;
   padding-bottom: 8px;
 }
 
@@ -797,6 +786,8 @@ pre {
   align-items: center;
   justify-content: flex-end;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   position: relative;
 }
 
@@ -863,9 +854,8 @@ pre {
 }
 
 .h-bar-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .h-bar-track {
@@ -952,7 +942,7 @@ pre {
 
 .daily-summary-table {
   max-height: 320px;
-  overflow-y: auto;
+  overflow: auto;
 }
 
 /* Chart container */
@@ -986,7 +976,13 @@ pre {
 
   .stats-bar {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
+    gap: 8px 16px;
+  }
+
+  .scope-label {
+    width: 100%;
   }
 
   .split-layout {
@@ -1078,8 +1074,6 @@ pre {
 .investigation.has-selection .panel-left table tr {
   display: flex;
   flex-wrap: wrap;
-}
-.investigation.has-selection .panel-left table tr {
   padding: 8px;
   border-bottom: 1px solid var(--border-primary);
 }

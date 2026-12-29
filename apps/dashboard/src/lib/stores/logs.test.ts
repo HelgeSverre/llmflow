@@ -9,6 +9,7 @@ import {
   initLogsSync,
   loadLogs,
   logs,
+  logsDetailState,
   logFilters,
   selectLog,
   selectedLog,
@@ -109,4 +110,28 @@ it('teardown removes the live listener and invalidates pending list and detail',
   expect(api.get).toHaveBeenCalledTimes(calls)
   expect(logs.map((row) => row.id)).toEqual(['filtered'])
   expect(selectedLog.value).toBeNull()
+})
+
+it('preserves loaded log on same-ID refresh and clears when switching logs', async () => {
+  const first = pending()
+  const p1 = selectLog('a')
+  first.resolve({ id: 'a', body: 'v1' })
+  await p1
+  expect(logsDetailState.loaded).toBe(true)
+
+  const refresh = pending()
+  const p2 = selectLog('a')
+  expect(selectedLog.value?.id).toBe('a')
+  expect(logsDetailState.loaded).toBe(true)
+  refresh.resolve({ id: 'a', body: 'v2' })
+  await p2
+  expect(selectedLog.value?.body).toBe('v2')
+
+  const other = pending()
+  const p3 = selectLog('b')
+  expect(selectedLog.value).toBeNull()
+  expect(logsDetailState.loaded).toBe(false)
+  other.resolve({ id: 'b', body: 'other' })
+  await p3
+  expect(selectedLog.value?.id).toBe('b')
 })

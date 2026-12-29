@@ -23,7 +23,7 @@ export class HeliconeProvider extends BaseProvider {
     override passthroughTarget(req: ProviderRequest): ProviderTarget {
         return {
             hostname: config.heliconeHost,
-            port: parseInt(config.heliconePort, 10),
+            port: config.heliconePort,
             path: req.path,
             protocol: this.protocol,
         }
@@ -34,7 +34,7 @@ export class HeliconeProvider extends BaseProvider {
     ): Record<string, string | undefined> {
         const result = super.transformRequestHeaders(headers)
         const key = headers['helicone-auth'] || config.heliconeApiKey
-        if (key) result['Helicone-Auth'] = key.startsWith('Bearer ') ? key : `Bearer ${key}`
+        if (key) result['Helicone-Auth'] = /^Bearer\s+/i.test(key) ? key : `Bearer ${key}`
         for (const [name, value] of Object.entries(headers))
             if (HELICONE_HEADER_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix)))
                 result[name] = value

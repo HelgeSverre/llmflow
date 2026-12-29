@@ -15,18 +15,32 @@ export const stats = $state<Stats>({
   avg_duration_ms: null,
 })
 
+let statsVersion = 0
+let statsController: AbortController | null = null
+
 export async function loadStats() {
+  const version = ++statsVersion
+  statsController?.abort()
+  const controller = new AbortController()
+  statsController = controller
   try {
-    const data = await api.get<Stats>('/api/stats')
+    const data = await api.get<Stats>('/api/stats', { signal: controller.signal })
+    if (version !== statsVersion) return
     Object.assign(stats, data)
   } catch (e) {
+    if (version !== statsVersion || controller.signal.aborted) return
     console.error('Failed to load stats:', e)
+  } finally {
+    if (statsController === controller) statsController = null
   }
 }
 
 export function initStatsSync() {
   return onMessage((msg) => {
     if (msg.type === 'stats_update' && msg.payload) {
+      statsVersion++
+      statsController?.abort()
+      statsController = null
       Object.assign(stats, msg.payload)
     }
   })

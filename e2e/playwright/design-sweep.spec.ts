@@ -1,6 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
-// Layout evidence screenshots go to the test's output directory, never into the repo.
-const evidence = (name: string) => test.info().outputPath(name)
+import { test, expect, CAPTURE_EVIDENCE, captureEvidence, type APIRequestContext } from './fixtures'
 
 async function seed(request: APIRequestContext) {
     const key = crypto.randomUUID()
@@ -302,15 +300,16 @@ for (const width of [1440, 1280, 800, 390]) {
                 await expect(row).toBeVisible()
                 if (tab !== 'timeline')
                     await expect(page.getByTestId(`${tab}-detail-panel`)).toHaveCount(0)
-                for (const theme of ['light', 'dark']) {
-                    await page.evaluate(
-                        (theme) => document.documentElement.setAttribute('data-theme', theme),
-                        theme,
-                    )
-                    await page.screenshot({
-                        animations: 'disabled',
-                        path: evidence(`${tab}-${width}-${theme}-list.png`),
-                    })
+                if (CAPTURE_EVIDENCE) {
+                    for (const theme of ['light', 'dark']) {
+                        await page.evaluate(
+                            (theme) => document.documentElement.setAttribute('data-theme', theme),
+                            theme,
+                        )
+                        await captureEvidence(page, `${tab}-${width}-${theme}-list.png`, {
+                            animations: 'disabled',
+                        })
+                    }
                 }
                 await row.click()
                 await expect(page.getByTestId(`${tab}-detail-panel`)).toBeVisible()
@@ -330,14 +329,15 @@ for (const width of [1440, 1280, 800, 390]) {
             expect(
                 await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
             ).toBe(true)
-            for (const theme of ['light', 'dark']) {
-                await page.evaluate((theme) => {
-                    document.documentElement.setAttribute('data-theme', theme)
-                }, theme)
-                await page.screenshot({
-                    animations: 'disabled',
-                    path: evidence(`${tab}-${width}-${theme}.png`),
-                })
+            if (CAPTURE_EVIDENCE) {
+                for (const theme of ['light', 'dark']) {
+                    await page.evaluate((theme) => {
+                        document.documentElement.setAttribute('data-theme', theme)
+                    }, theme)
+                    await captureEvidence(page, `${tab}-${width}-${theme}.png`, {
+                        animations: 'disabled',
+                    })
+                }
             }
         }
     })
@@ -361,10 +361,7 @@ test('analytics exposes exact daily values newest first with matching date label
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
             true,
         )
-        await page.screenshot({
-            animations: 'disabled',
-            path: evidence(`analytics-${width}.png`),
-        })
+        await captureEvidence(page, `analytics-${width}.png`, { animations: 'disabled' })
     }
 })
 
@@ -373,15 +370,24 @@ test('session search covers older pages and Clear restores the complete result s
     request,
 }) => {
     const prefix = `design-search-${crypto.randomUUID()}`
-    for (let i = 0; i < 52; i++)
-        await request.post('/api/spans', {
-            data: {
-                id: crypto.randomUUID(),
-                session_id: `${prefix}-${i}`,
-                span_name: i === 0 ? `${prefix}-needle` : 'Other workflow',
-                start_time: Date.now() - (52 - i) * 1000,
-            },
-        })
+    const baseTime = Date.now() - 365 * 86400000
+    for (let start = 0; start < 52; start += 16) {
+        await Promise.all(
+            Array.from({ length: Math.min(16, 52 - start) }, (_, offset) => {
+                const i = start + offset
+                return request
+                    .post('/api/spans', {
+                        data: {
+                            id: crypto.randomUUID(),
+                            session_id: `${prefix}-${i}`,
+                            span_name: i === 0 ? `${prefix}-needle` : 'Other workflow',
+                            start_time: baseTime + i * 1000,
+                        },
+                    })
+                    .then((res) => expect(res.ok()).toBe(true))
+            }),
+        )
+    }
     const filtered = await (await request.get(`/api/sessions?q=${prefix}-needle`)).json()
     expect(filtered.total).toBe(1)
     expect(filtered.sessions[0].session_id).toBe(`${prefix}-0`)

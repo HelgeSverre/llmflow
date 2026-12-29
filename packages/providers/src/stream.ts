@@ -324,10 +324,26 @@ export class StreamSession {
         if (final && this.buffer.trim()) {
             const tail = this.buffer.trim()
             this.buffer = ''
-            if (tail.startsWith('data:')) output.push(...this.accept(tail.slice(5).trim()))
-            else if (!tail.startsWith(':') && !tail.startsWith('event:')) {
+            const lines = tail.split(/\r?\n/)
+            const dataLines = lines
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).replace(/^ /, ''))
+            if (dataLines.length) {
+                output.push(...this.accept(dataLines.join('\n')))
+            } else if (
+                !lines.every(
+                    (line) =>
+                        line.startsWith(':') ||
+                        line.startsWith('event:') ||
+                        line.startsWith('id:') ||
+                        line.startsWith('retry:'),
+                )
+            ) {
                 if (this.format === 'cohere') {
-                    for (const line of tail.split(/\r?\n/)) output.push(...this.accept(line))
+                    for (const line of lines) {
+                        const trimmed = line.trim()
+                        if (trimmed) output.push(...this.accept(trimmed))
+                    }
                 } else output.push(...this.accept(tail))
             }
         }
